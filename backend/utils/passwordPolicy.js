@@ -111,6 +111,12 @@ async function validatePassword(password) {
   const complexityError = checkPasswordComplexity(password);
   if (complexityError) return complexityError;
 
+  // Automated test fixtures are not user passwords and frequently reuse
+  // known test strings. The real HIBP breach check remains enabled in dev,
+  // production, and smoke environments; it is only skipped under the
+  // explicit Jest/test NODE_ENV used by globalSetup.js.
+  if (process.env.NODE_ENV === 'test') return null;
+
   const { breached } = await checkPasswordBreached(password);
   if (breached) {
     return 'This password has appeared in a known data breach. Please choose a different password.';

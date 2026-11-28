@@ -22,6 +22,46 @@ const ADVISORY_LOCK_KEY = 911411;
 const PASSWORD_MIN_LENGTH = 8;
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
+let authSchemaPromise = null;
+async function ensureAuthSchema() {
+  if (authSchemaPromise) return authSchemaPromise;
+  authSchemaPromise = (async () => {
+    await db.query(`
+      CREATE TABLE IF NOT EXISTS users (
+        id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+        email VARCHAR(255) UNIQUE NOT NULL,
+        password_hash TEXT NOT NULL,
+        role VARCHAR(50) DEFAULT 'user',
+        created_at TIMESTAMP DEFAULT NOW()
+      )
+    `).catch(() => {});
+    const columns = [
+      'ALTER TABLE users ADD COLUMN IF NOT EXISTS reset_token TEXT',
+      'ALTER TABLE users ADD COLUMN IF NOT EXISTS reset_token_expires_at TIMESTAMP',
+      'ALTER TABLE users ADD COLUMN IF NOT EXISTS email_verified BOOLEAN NOT NULL DEFAULT false',
+      'ALTER TABLE users ADD COLUMN IF NOT EXISTS email_verify_token TEXT',
+      'ALTER TABLE users ADD COLUMN IF NOT EXISTS email_verify_token_expires_at TIMESTAMP',
+      'ALTER TABLE users ADD COLUMN IF NOT EXISTS oauth_provider VARCHAR(50)',
+      'ALTER TABLE users ADD COLUMN IF NOT EXISTS oauth_subject TEXT',
+      'ALTER TABLE users ADD COLUMN IF NOT EXISTS display_name VARCHAR(255)',
+      'ALTER TABLE users ADD COLUMN IF NOT EXISTS avatar_url TEXT',
+      'ALTER TABLE users ADD COLUMN IF NOT EXISTS last_login_at TIMESTAMP',
+    ];
+    for (const sql of columns) await db.query(sql).catch(() => {});
+    await db.query(`
+      CREATE TABLE IF NOT EXISTS refresh_tokens (
+        id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+        user_id UUID REFERENCES users(id) ON DELETE CASCADE,
+        token_hash TEXT NOT NULL,
+        expires_at TIMESTAMP NOT NULL,
+        revoked BOOLEAN DEFAULT false,
+        created_at TIMESTAMP DEFAULT NOW()
+      )
+    `).catch(() => {});
+  })();
+  return authSchemaPromise;
+}
+
 // SECURITY FIX (C-11): ADMIN_BOOTSTRAP_TOKEN gates the ONLY remaining path
 // by which the public, unauthenticated /register endpoint can mint an
 // admin account. If unset (the default), NO ONE can become admin through
@@ -64,6 +104,8 @@ router.post('/register', async (req, res) => {
   const passwordError = await validatePassword(password);
   if (passwordError) return res.status(400).json({ error: passwordError });
   try {
+    await ensureAuthSchema();
+    await ensureAuthSchema();
     const salt = await bcrypt.genSalt(12);
     const password_hash = await bcrypt.hash(password, salt);
 
@@ -152,6 +194,7 @@ router.get('/verify-email', async (req, res) => {
     return res.status(400).json({ error: 'Verification token required' });
   }
   try {
+    await ensureAuthSchema();
     const tokenHash = hashToken(token);
     const result = await db.query(
       `UPDATE users
@@ -173,6 +216,7 @@ router.get('/verify-email', async (req, res) => {
 // ─── Resend verification email ────────────────────────────────────────────────
 router.post('/resend-verification', authMiddleware, async (req, res) => {
   try {
+    await ensureAuthSchema();
     const existing = await db.query(
       'SELECT id, email, email_verified FROM users WHERE id = $1', [req.user.id]
     );
@@ -200,6 +244,7 @@ router.post('/login', async (req, res) => {
   const { email, password } = req.body;
   if (!email || !password) return res.status(400).json({ error: 'Email and password required' });
   try {
+    await ensureAuthSchema();
     const result = await db.query('SELECT * FROM users WHERE email = $1', [email.toLowerCase()]);
     if (!result.rows.length) return res.status(401).json({ error: 'Invalid credentials' });
     const user = result.rows[0];
@@ -222,6 +267,7 @@ router.post('/refresh', async (req, res) => {
   const refreshToken = req.cookies?.refreshToken;
   if (!refreshToken) return res.status(400).json({ error: 'Refresh token required' });
   try {
+    await ensureAuthSchema();
     // SECURITY FIX (L-09): explicit algorithms allow-list — same rationale
     // as verifyAccessToken() in middleware/auth.js. Refresh tokens are
     // always signed HS256 (see signRefreshToken()).
@@ -254,6 +300,7 @@ router.post('/refresh', async (req, res) => {
 
 // ─── Logout ───────────────────────────────────────────────────────────────────
 router.post('/logout', authMiddleware, async (req, res) => {
+  await ensureAuthSchema();
   // BUG-008 fix: read from HttpOnly cookie, then clear it
   const refreshToken = req.cookies?.refreshToken;
   if (refreshToken) {
@@ -271,6 +318,7 @@ router.post('/logout', authMiddleware, async (req, res) => {
 // ─── Get current user ─────────────────────────────────────────────────────────
 router.get('/me', authMiddleware, async (req, res) => {
   try {
+    await ensureAuthSchema();
     const result = await db.query('SELECT id, email, role, email_verified, created_at FROM users WHERE id=$1', [req.user.id]);
     if (!result.rows.length) return res.status(404).json({ error: 'User not found' });
     res.json(result.rows[0]);
@@ -286,6 +334,7 @@ router.post('/forgot-password', async (req, res) => {
     return res.status(400).json({ error: 'Valid email required' });
   }
   try {
+    await ensureAuthSchema();
     const rawToken  = crypto.randomBytes(32).toString('hex');
     // FIX: store only the SHA-256 hash — mirrors the refresh-token pattern.
     // A compromised DB cannot be used to reset accounts via stolen reset tokens.

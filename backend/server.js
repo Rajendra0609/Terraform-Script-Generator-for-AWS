@@ -10,6 +10,13 @@ const rateLimit = require('express-rate-limit');
 const { DEFAULT_AWS_REGION } = require('./config/region');
 const app = express();
 
+// Startup readiness barrier. The HTTP listener may accept a connection before
+// the auto-migration IIFE in the listen callback finishes. Block application
+// routes until that migration promise settles, preventing first-request races
+// for users, projects, refresh tokens, and phase tables.
+let resolveMigrationReady;
+const migrationReady = new Promise(resolve => { resolveMigrationReady = resolve; });
+
 // Logger
 // OBSERVABILITY FIX: previously just winston.format.json() with no
 // timestamp field at all — every log line looked like
@@ -277,6 +284,15 @@ app.use(express.json({ limit: '10mb' }));
 // BUG-008 fix: parse cookies so auth routes can read the HttpOnly refreshToken cookie
 const cookieParser = require('cookie-parser');
 app.use(cookieParser());
+
+app.use(async (req, res, next) => {
+  try {
+    await migrationReady;
+  } catch (_) {
+    return res.status(503).json({ error: 'Server migration is not ready yet' });
+  }
+  next();
+});
 
 // OBSERVABILITY: HTTP metrics + structured access log for EVERY request,
 // mounted before any route so nothing is missed — including anonymous,
@@ -680,6 +696,7 @@ server.listen(PORT, HOST, () => {
       // Best-effort — never let this check block or crash startup.
     }
   })();
+
 
   // ── Auto-migration: ensure all required tables and columns exist ───────────
   // This runs at startup and silently creates anything missing. Safe to run
@@ -1107,6 +1124,8 @@ server.listen(PORT, HOST, () => {
       logger.warn('Auto-migration warning:', e.message);
     }
   })();
+
+  autoMigrateReady.finally(resolveMigrationReady).catch(() => resolveMigrationReady());
 
   // BUG-STARTUP-RACE fix: block on autoMigrate() finishing before touching
   // any table it creates/alters. This call site is the third of the three
