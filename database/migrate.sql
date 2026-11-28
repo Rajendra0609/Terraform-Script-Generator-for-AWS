@@ -101,6 +101,7 @@ CREATE TABLE IF NOT EXISTS user_aws_credentials (
   aws_region      VARCHAR(50)  NOT NULL,
   access_key_id   TEXT         NOT NULL,
   secret_key_enc  TEXT         NOT NULL,
+  session_token_enc TEXT,
   label           VARCHAR(255) DEFAULT 'My AWS Account',
   verified_at     TIMESTAMP,
   created_at      TIMESTAMP DEFAULT NOW(),

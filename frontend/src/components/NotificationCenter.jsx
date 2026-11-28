@@ -69,20 +69,37 @@ export default function NotificationCenter({ onNavigate }) {
   }, [open]);
 
   const markRead = async (id) => {
-    await API.post(`/api/notifications/${id}/read`).catch(() => {});
-    setNotifs(prev => prev.map(n => n.id === id ? { ...n, read_at: new Date().toISOString() } : n));
-    setCount(prev => Math.max(0, prev - 1));
+    try {
+      await API.post(`/api/notifications/${id}/read`);
+      setNotifs(prev => prev.map(n => n.id === id ? { ...n, read_at: new Date().toISOString() } : n));
+      setCount(prev => Math.max(0, prev - 1));
+    } catch (_) {
+      // Keep the unread state unchanged so the UI does not claim a server-side
+      // mutation succeeded when the request failed.
+    }
   };
 
   const markAllRead = async () => {
-    await API.post('/api/notifications/read-all').catch(() => {});
-    setNotifs(prev => prev.map(n => ({ ...n, read_at: n.read_at || new Date().toISOString() })));
-    setCount(0);
+    try {
+      await API.post('/api/notifications/read-all');
+      setNotifs(prev => prev.map(n => ({ ...n, read_at: n.read_at || new Date().toISOString() })));
+      setCount(0);
+    } catch (_) {
+      // Keep server and client state consistent on failure.
+    }
   };
 
   const deleteNotif = async (id) => {
-    await API.delete(`/api/notifications/${id}`).catch(() => {});
-    setNotifs(prev => prev.filter(n => n.id !== id));
+    try {
+      await API.delete(`/api/notifications/${id}`);
+      setNotifs(prev => prev.filter(n => n.id !== id));
+      setCount(prev => {
+        const target = notifs.find(n => n.id === id);
+        return target && !target.read_at ? Math.max(0, prev - 1) : prev;
+      });
+    } catch (_) {
+      // Leave the item visible when the server deletion fails.
+    }
   };
 
   const handleNotifClick = (n) => {

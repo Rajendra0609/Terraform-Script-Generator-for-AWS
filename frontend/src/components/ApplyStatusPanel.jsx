@@ -34,7 +34,7 @@ const STATUS_ICONS = {
   failed:     '❌',
 };
 
-export function ApplyStatusPanel({ hcl, projectId, runner = 'auto', hasCredentials = true, onComplete }) {
+export function ApplyStatusPanel({ hcl, projectId, runner = 'auto', hasCredentials = true, changeRequestId = null, onComplete }) {
   const [jobId,      setJobId]      = useState(null);
   const [submitting, setSubmitting] = useState(false);
   const [submitErr,  setSubmitErr]  = useState(null);
@@ -72,7 +72,7 @@ export function ApplyStatusPanel({ hcl, projectId, runner = 'auto', hasCredentia
     setJobId(null);
 
     try {
-      const { data } = await terraformAPI.apply(hcl, projectId, runner);
+      const { data } = await terraformAPI.apply(hcl, projectId, runner, changeRequestId);
       setJobId(data.jobId);
     } catch (err) {
       const msg = err.response?.data?.error || err.message || 'Failed to start apply';
@@ -80,7 +80,7 @@ export function ApplyStatusPanel({ hcl, projectId, runner = 'auto', hasCredentia
     } finally {
       setSubmitting(false);
     }
-  }, [confirmed, hcl, projectId, runner, reset]);
+  }, [confirmed, hcl, projectId, runner, changeRequestId, reset]);
 
   const handleReset = () => {
     reset();

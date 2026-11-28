@@ -33,10 +33,14 @@
 const crypto = require('crypto');
 const { getTraceContext } = require('../observability/tracing');
 
+const CORRELATION_RE = /^[A-Za-z0-9._:-]{1,128}$/;
+
 function requestLogger(logger) {
   return function requestLoggerMiddleware(req, res, next) {
-    const incoming = req.get('X-Correlation-Id') || req.get('X-Request-Id');
-    req.correlationId = incoming || crypto.randomUUID();
+    const incoming = req.get('X-Correlation-Id') || req.get('X-Request-Id') || '';
+    req.correlationId = CORRELATION_RE.test(incoming)
+      ? incoming
+      : crypto.randomUUID();
     res.setHeader('X-Correlation-Id', req.correlationId);
 
     const startedAt = process.hrtime.bigint();

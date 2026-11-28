@@ -67,18 +67,46 @@ if (!fs.existsSync(MIGRATIONS_DIR)) {
 }
 
 // ── Discover migration files ──────────────────────────────────────────────────
-// Accept files matching NNN_*.sql  (3+ leading digits, underscore, description)
+// Accept numbered migrations plus the repository's legacy unnumbered migrations.
+// The legacy files are ordered explicitly because migrate_v8/v9 add the AWS
+// service catalog and must run before the numbered template-hardening fixes.
 const MIGRATION_RE = /^(\d{3,})_.+\.sql$/;
+const LEGACY_MIGRATION_ORDER = [
+  'seed.sql',
+  'fix_project_versions_owner.sql',
+  'migrate.sql',
+  'migrate_v5_columns.sql',
+  'migrate_v6.sql',
+  'migrate_v7.sql',
+  'migrate_v8_more_services.sql',
+  'migrate_v9_missing_services.sql',
+];
 
 function discoverMigrations() {
-  return fs.readdirSync(MIGRATIONS_DIR)
-    .filter(f => MIGRATION_RE.test(f))
-    .sort()   // lexicographic sort is correct for zero-padded numeric prefixes
-    .map(filename => ({
-      version:  filename.match(MIGRATION_RE)[1],
+  const available = new Set(fs.readdirSync(MIGRATIONS_DIR));
+  const migrations = [];
+
+  LEGACY_MIGRATION_ORDER.forEach((filename, index) => {
+    if (!available.has(filename)) return;
+    migrations.push({
+      version: `legacy-${String(index + 1).padStart(3, '0')}-${filename}`,
       filename,
       filepath: path.join(MIGRATIONS_DIR, filename),
-    }));
+    });
+  });
+
+  fs.readdirSync(MIGRATIONS_DIR)
+    .filter(filename => MIGRATION_RE.test(filename))
+    .sort()
+    .forEach(filename => {
+      migrations.push({
+        version: filename.match(MIGRATION_RE)[1],
+        filename,
+        filepath: path.join(MIGRATIONS_DIR, filename),
+      });
+    });
+
+  return migrations;
 }
 
 // ── Helpers ───────────────────────────────────────────────────────────────────

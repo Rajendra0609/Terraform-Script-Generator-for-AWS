@@ -90,11 +90,12 @@ The user will describe a change in plain English. Your job is to return the COMP
 
 Rules:
 - Return the full file content, not a diff or a snippet. Preserve everything in the file that the instruction doesn't ask you to change (formatting, comments, unrelated resources).
-- Only modify the target file. Files under "context only" are for reference (existing variables, providers, resource names) — do not repeat or restate them, and do not invent a resource/variable that already exists there under a different name.
+- Use the complete workspace context to keep variables, outputs, providers, modules, and resource references consistent across files.
+- Only include changed files in "files". Keep unchanged files out of the response. Do not invent resources or variables that already exist under a different name.
 - Write valid, idiomatic HCL2 (Terraform >= 1.5). Follow AWS provider best practices: encryption at rest where applicable, no public S3 ACLs, least-privilege IAM, sensible defaults.
 - If the instruction is ambiguous, make the single most reasonable interpretation — do not ask a clarifying question, this is a non-interactive API.
 - Respond with ONLY valid JSON, no markdown fences, no commentary outside the JSON, matching exactly this shape:
-{"updated_code": "<the full new file content, with \\n for newlines>", "summary": "<1-3 sentence plain-English summary of what changed>"}`;
+{"updated_code":"<full content of the target file>","summary":"<1-3 sentence summary>","files":[{"filename":"<relative filename>","updated_code":"<full file content>","summary":"<what changed in this file>"}]}`;
 
   const userMsg = [
     `Instruction: ${trimmedInstruction}`,
@@ -108,10 +109,30 @@ Rules:
   try {
     const raw = await callAnthropic(systemPrompt, userMsg);
     const parsed = extractResult(raw);
+    const parsedFiles = Array.isArray(parsed.files) ? parsed.files : [];
+    const parsedTarget = parsedFiles.find(f => f && f.filename === filename);
+    if (!parsed.updated_code && parsedTarget?.updated_code) {
+      parsed.updated_code = parsedTarget.updated_code;
+    }
     if (!parsed.updated_code) throw new Error('Model did not return updated code');
+    const allowedFiles = allFiles && typeof allFiles === 'object' ? allFiles : {};
+    const changedFiles = Array.isArray(parsed.files)
+      ? parsed.files
+        .filter(f => f && typeof f.filename === 'string' && typeof f.updated_code === 'string')
+        .filter(f => Object.prototype.hasOwnProperty.call(allowedFiles, f.filename) || f.filename === filename)
+        .slice(0, 50)
+      : [{
+        filename,
+        updated_code: parsed.updated_code,
+        summary: parsed.summary || 'Updated the target file.',
+      }];
+    const targetFile = changedFiles.find(f => f.filename === filename)
+      || { filename, updated_code: parsed.updated_code, summary: parsed.summary || 'Updated the target file.' };
     return res.json({
-      updated_code: parsed.updated_code,
+      updated_code: targetFile.updated_code,
       summary: parsed.summary || 'Updated the file per your instruction.',
+      files: changedFiles,
+      forFile: filename,
       engine: 'claude-sonnet-4-6',
     });
   } catch (err) {

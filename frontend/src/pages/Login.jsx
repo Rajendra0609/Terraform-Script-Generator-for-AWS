@@ -5,7 +5,7 @@ import API from '../api/client';
 import { APP_VERSION } from '../version';
 
 const FEATURES = [
-  { icon: '🕸️', label: 'Visual graph builder',   sub: '44+ AWS services, drag & connect' },
+  { icon: '🕸️', label: 'Visual graph builder',   sub: '186 AWS services, drag & connect' },
   { icon: '🏗️', label: 'Architecture patterns',   sub: '8 production-ready templates' },
   { icon: '🛡️', label: 'Security scanning',       sub: 'IAM generator + Checkov integration' },
   { icon: '💰', label: 'Cost estimation',          sub: 'Real-time Infracost analysis' },

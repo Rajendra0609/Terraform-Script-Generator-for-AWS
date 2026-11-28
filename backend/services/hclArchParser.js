@@ -395,13 +395,162 @@ function resolveVarLiteral(varName, variablesByName) {
   return v.default;
 }
 
+function splitBracketPath(suffix) {
+  const keys = [];
+  const re = /\[([^\]]+)\]/g;
+  let m;
+  while ((m = re.exec(suffix)) !== null) {
+    let key = m[1].trim();
+    if (/^["']/.test(key) && /["']$/.test(key)) key = key.slice(1, -1);
+    else if (/^-?\d+$/.test(key)) key = parseInt(key, 10);
+    else {
+      const modMatch = key.match(/^(-?\d+)\s*%\s*(-?\d+)$/);
+      if (modMatch) key = parseInt(modMatch[1], 10) % parseInt(modMatch[2], 10);
+      else if (/^floor\(\s*(-?\d+)\s*\/\s*(-?\d+)\s*\)$/.test(key)) {
+        const parts = key.match(/^floor\(\s*(-?\d+)\s*\/\s*(-?\d+)\s*\)$/);
+        key = Math.floor(parseInt(parts[1], 10) / parseInt(parts[2], 10));
+      }
+    }
+    keys.push(key);
+  }
+  return keys;
+}
+
+function nodeToText(node) {
+  if (!node) return '';
+  if (node.type === 'string') return node.value;
+  if (node.type === 'number') return String(node.value);
+  if (node.type === 'bool') return node.value ? 'true' : 'false';
+  if (node.type === 'list') return node.items.map(nodeToText).join(',');
+  if (node.type === 'object') return JSON.stringify(Object.fromEntries(
+    Object.entries(node.attrs).map(([k, v]) => [k, nodeToText(Array.isArray(v) ? v[0] : v)])
+  ));
+  return node.raw || '';
+}
+
+function resolveRawExpression(raw, variablesByName, localsByName, stack = new Set()) {
+  let expr = String(raw || '').trim();
+  if (!expr) return null;
+
+  expr = expr.replace(/^"(.*)"$/, '$1').trim();
+
+  const varMatch = expr.match(/^var\.([A-Za-z0-9_-]+)$/);
+  if (varMatch) return resolveVarLiteral(varMatch[1], variablesByName);
+
+  const localMatch = expr.match(/^local\.([A-Za-z0-9_-]+)((?:\[[^\]]+\])*)$/);
+  if (localMatch) {
+    const localName = localMatch[1];
+    if (stack.has(localName)) return null;
+    const def = localsByName[localName];
+    if (!def) return null;
+    const nextStack = new Set(stack);
+    nextStack.add(localName);
+    let resolved = resolveNode(def, variablesByName, localsByName, nextStack);
+    for (const key of splitBracketPath(localMatch[2])) {
+      if (resolved?.type === 'list') {
+        const idx = typeof key === 'number' ? key : parseInt(key, 10);
+        resolved = Number.isInteger(idx) ? resolved.items[idx] : null;
+      } else if (resolved?.type === 'object') {
+        resolved = resolved.attrs[key] ? (Array.isArray(resolved.attrs[key]) ? resolved.attrs[key][0] : resolved.attrs[key]) : null;
+      } else {
+        resolved = null;
+      }
+      if (!resolved) break;
+    }
+    return resolved;
+  }
+
+  const elementMatch = expr.match(/^element\(\s*([\s\S]+?)\s*,\s*(\d+)\s*\)$/);
+  if (elementMatch) {
+    const list = resolveRawExpression(elementMatch[1], variablesByName, localsByName, stack);
+    if (list?.type === 'list') return list.items[parseInt(elementMatch[2], 10) % list.items.length] || null;
+  }
+
+  const indexMatch = expr.match(/^([\s\S]+?)\[\s*(\d+)\s*\]$/);
+  if (indexMatch) {
+    const list = resolveRawExpression(indexMatch[1], variablesByName, localsByName, stack);
+    if (list?.type === 'list') return list.items[parseInt(indexMatch[2], 10)] || null;
+  }
+
+  if (expr.startsWith('[')) {
+    try { return parseValue(expr, 0).value; } catch (_) { return null; }
+  }
+
+  if (/^-?\d+(?:\.\d+)?$/.test(expr)) {
+    return { type: 'number', value: parseFloat(expr) };
+  }
+  if (/^(true|false)$/i.test(expr)) {
+    return { type: 'bool', value: /^true$/i.test(expr) };
+  }
+  if (/^[A-Za-z0-9._/-]+$/.test(expr) && expr.includes('/') === false) {
+    return { type: 'string', value: expr };
+  }
+  return null;
+}
+
+function resolveNode(node, variablesByName, localsByName, stack = new Set()) {
+  if (!node) return node;
+  if (node.type === 'expr') {
+    const resolved = resolveRawExpression(node.raw, variablesByName, localsByName, stack);
+    return resolved || node;
+  }
+  if (node.type === 'string') {
+    let value = node.value;
+    value = value.replace(/\$\{\s*([^{}]+)\s*\}/g, (full, expr) => {
+      const resolved = resolveRawExpression(expr, variablesByName, localsByName, stack);
+      return resolved ? nodeToText(resolved) : full;
+    });
+    value = value.replace(/\blocal\.([A-Za-z0-9_-]+)((?:\[[^\]]+\])*)/g, (full, name, suffix) => {
+      const resolved = resolveRawExpression(`local.${name}${suffix}`, variablesByName, localsByName, stack);
+      return resolved ? nodeToText(resolved) : full;
+    });
+    value = value.replace(/\bvar\.([A-Za-z0-9_-]+)/g, (full, name) => {
+      const resolved = resolveVarLiteral(name, variablesByName);
+      return resolved ? nodeToText(resolved) : full;
+    });
+    return { type: 'string', value };
+  }
+  if (node.type === 'list') {
+    return { type: 'list', items: node.items.map(v => resolveNode(v, variablesByName, localsByName, stack)) };
+  }
+  if (node.type === 'object') {
+    const attrs = {};
+    for (const [k, v] of Object.entries(node.attrs)) {
+      attrs[k] = Array.isArray(v)
+        ? v.map(x => resolveNode(x, variablesByName, localsByName, stack))
+        : resolveNode(v, variablesByName, localsByName, stack);
+    }
+    return { type: 'object', attrs };
+  }
+  if (node.type === 'block') {
+    return {
+      type: 'block',
+      labels: node.labels,
+      attrs: resolveAttrs(node.attrs, variablesByName, localsByName, stack),
+    };
+  }
+  return node;
+}
+
+function resolveAttrs(attrs, variablesByName, localsByName, stack = new Set()) {
+  const out = {};
+  for (const [key, value] of Object.entries(attrs || {})) {
+    out[key] = Array.isArray(value)
+      ? value.map(v => resolveNode(v, variablesByName, localsByName, stack))
+      : resolveNode(value, variablesByName, localsByName, stack);
+  }
+  return out;
+}
+
 /** Best-effort resolution of a `count`/`for_each` value node to a literal (number, list, or object). */
-function resolveLiteralNode(node, variablesByName) {
+function resolveLiteralNode(node, variablesByName, localsByName = {}) {
   if (!node) return null;
   if (['number', 'string', 'bool', 'list', 'object'].includes(node.type)) return node;
   if (node.type === 'expr') {
     const varMatch = node.raw.trim().match(/^var\.([A-Za-z0-9_-]+)$/);
     if (varMatch) return resolveVarLiteral(varMatch[1], variablesByName);
+    const localMatch = node.raw.trim().match(/^local\.([A-Za-z0-9_-]+)$/);
+    if (localMatch) return resolveRawExpression(node.raw, variablesByName, localsByName) || null;
     const tosetMatch = node.raw.trim().match(/^toset\(\s*(\[[\s\S]*\])\s*\)$/);
     if (tosetMatch) {
       try { return parseValue(tosetMatch[1], 0).value; } catch { return null; }
@@ -431,14 +580,21 @@ function forEachEntries(collection) {
 
 const MAX_EXPANSION = 300; // sanity bound — no runaway expansion on a bad literal
 
-function expandResources(resources, variablesByName, parseWarnings) {
+function expandResources(resources, variablesByName, localsByName, parseWarnings) {
+  // Backward-compatible internal-call shape:
+  // expandResources(resources, variables, parseWarnings)
+  if (Array.isArray(localsByName) && parseWarnings === undefined) {
+    parseWarnings = localsByName;
+    localsByName = {};
+  }
+  parseWarnings = parseWarnings || [];
   const out = [];
   for (const r of resources) {
     const countNode = r.attrs.count;
     const forEachNode = r.attrs.for_each;
 
     if (countNode) {
-      const literal = resolveLiteralNode(countNode, variablesByName);
+      const literal = resolveLiteralNode(countNode, variablesByName, localsByName);
       if (literal && literal.type === 'number' && Number.isInteger(literal.value) && literal.value >= 0 && literal.value <= MAX_EXPANSION) {
         for (let i = 0; i < literal.value; i++) {
           const attrs = substituteInAttrs(r.attrs, { countIndex: { expr: String(i), str: String(i) } });
@@ -455,7 +611,7 @@ function expandResources(resources, variablesByName, parseWarnings) {
     }
 
     if (forEachNode) {
-      const literal = resolveLiteralNode(forEachNode, variablesByName);
+      const literal = resolveLiteralNode(forEachNode, variablesByName, localsByName);
       const entries = literal ? forEachEntries(literal) : null;
       if (entries && entries.length && entries.length <= MAX_EXPANSION) {
         entries.forEach(({ keyExpr, keyStr, valueExpr, valueStr }) => {
@@ -493,6 +649,7 @@ function parseHclSources(sources) {
   const modules = [];
   const dataSources = [];
   const variables = [];
+  const locals = [];
   const parseWarnings = [];
 
   for (const src of sources) {
@@ -535,38 +692,68 @@ function parseHclSources(sources) {
         });
       } else if (blockType === 'provider' && labels.length >= 1) {
         let attrs = {};
-        try { attrs = parseBody(body); } catch {}
+        try { attrs = parseBody(body); } catch (e) {
+          parseWarnings.push(`Could not parse provider "${labels[0]}": ${e.message}`);
+        }
         providers.push({ name: labels[0], attrs });
       } else if (blockType === 'module' && labels.length >= 1) {
         let attrs = {};
-        try { attrs = parseBody(body); } catch {}
+        try { attrs = parseBody(body); } catch (e) {
+          parseWarnings.push(`Could not parse module "${labels[0]}": ${e.message}`);
+        }
         modules.push({ name: labels[0], attrs });
       } else if (blockType === 'data' && labels.length >= 2) {
         let attrs = {};
-        try { attrs = parseBody(body); } catch {}
+        try { attrs = parseBody(body); } catch (e) {
+          parseWarnings.push(`Could not parse data "${labels[0]}" "${labels[1]}": ${e.message}`);
+        }
         dataSources.push({ type: labels[0], name: labels[1], key: `data.${labels[0]}.${labels[1]}`, attrs });
       } else if (blockType === 'variable' && labels.length >= 1) {
         let attrs = {};
-        try { attrs = parseBody(body); } catch {}
+        try { attrs = parseBody(body); } catch (e) {
+          parseWarnings.push(`Could not parse variable "${labels[0]}": ${e.message}`);
+        }
         variables.push({ name: labels[0], default: attrs.default || null });
+      } else if (blockType === 'locals') {
+        try {
+          locals.push(parseBody(body));
+        } catch (e) {
+          parseWarnings.push(`Could not parse locals block: ${e.message}`);
+        }
       }
-      // output / locals / terraform blocks: intentionally not needed for
-      // architecture inference — skipped.
+      // output / terraform blocks: intentionally not needed for architecture inference.
     }
   }
 
   const variablesByName = {};
   variables.forEach(v => { variablesByName[v.name] = v; });
+  const localsByName = {};
+  locals.forEach(block => Object.assign(localsByName, block));
 
-  const expandedResources = expandResources(resources, variablesByName, parseWarnings);
+  const expandedResources = expandResources(resources, variablesByName, localsByName, parseWarnings);
+  const resolvedResources = expandedResources.map(resource => ({
+    ...resource,
+    attrs: resolveAttrs(resource.attrs, variablesByName, localsByName),
+  }));
 
-  return { resources: expandedResources, providers, modules, dataSources, variables: variablesByName, parseWarnings };
+  return {
+    resources: resolvedResources,
+    providers,
+    modules,
+    dataSources,
+    variables: variablesByName,
+    locals: localsByName,
+    parseWarnings,
+  };
 }
 
 module.exports = {
   parseHclSources,
   resolveVarLiteral,
   parseValue,
+  resolveRawExpression,
+  resolveNode,
+  resolveAttrs,
   // exported for unit testing
   _internal: { stripComments, findBlocks, parseHeader, parseBody, splitTopLevel, expandResources },
 };

@@ -187,9 +187,9 @@ const limiter = rateLimit({
     // prevent DoS via stolen/compromised admin tokens.
     // Skip for trusted local/dev IPs
     const ip = req.ip || req.connection?.remoteAddress || '';
-    if (isTrustedIp(ip)) return true;
-    // In dev, be more permissive
-    if (isDev) return false; // dev uses a higher RATE_LIMIT_MAX already
+    // Production must never bypass rate limiting solely because a request
+    // appears to originate from loopback or a configured trusted proxy.
+    if (isDev && isTrustedIp(ip)) return true;
     return false;
   },
   handler: (req, res) => {
@@ -219,7 +219,9 @@ const authLimiter = rateLimit({
   legacyHeaders: false,
   skip: (req) => {
     const ip = req.ip || req.connection?.remoteAddress || '';
-    return isTrustedIp(ip);
+    // In production, trusted-IP configuration is not an authentication
+    // bypass. It remains useful only for development/test automation.
+    return isDev && isTrustedIp(ip);
   },
   handler: (req, res) => {
     const ip = req.ip || req.connection?.remoteAddress || 'unknown';
@@ -829,6 +831,7 @@ server.listen(PORT, HOST, () => {
           aws_region      VARCHAR(50) NOT NULL DEFAULT '${DEFAULT_AWS_REGION}',
           access_key_id   TEXT NOT NULL,
           secret_key_enc  TEXT NOT NULL,
+          session_token_enc TEXT,
           label           VARCHAR(255) DEFAULT 'My AWS Account',
           verified_at     TIMESTAMP,
           created_at      TIMESTAMP DEFAULT NOW(),
@@ -924,6 +927,7 @@ server.listen(PORT, HOST, () => {
         'ALTER TABLE project_versions ADD COLUMN IF NOT EXISTS saved_by UUID',
         'ALTER TABLE project_versions ADD COLUMN IF NOT EXISTS resource_count INT DEFAULT 0',
         'ALTER TABLE templates ADD COLUMN IF NOT EXISTS data_sources JSONB DEFAULT \'[]\'',
+        'ALTER TABLE user_aws_credentials ADD COLUMN IF NOT EXISTS session_token_enc TEXT',
         'ALTER TABLE users ADD COLUMN IF NOT EXISTS role VARCHAR(50) DEFAULT \'user\'',
         // FIX: password-reset columns missing from auto-migration; without these
         // the UPDATE in POST /api/auth/forgot-password silently touches 0 rows.

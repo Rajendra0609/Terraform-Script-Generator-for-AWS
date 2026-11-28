@@ -65,7 +65,7 @@ tf-new/
 │
 └── database/
     ├── schema.sql              Full schema + Phase-3 (lab_progress table)
-    └── seed.sql                34 AWS service templates
+    └── seed.sql                186 AWS service templates
 ```
 
 ---

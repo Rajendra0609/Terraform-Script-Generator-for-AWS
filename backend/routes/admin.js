@@ -226,6 +226,10 @@ router.put('/users/:id/role', audit('admin.user.role_change'), async (req, res) 
         'UPDATE users SET role=$1 WHERE id=$2 RETURNING id, email, role',
         [role, req.params.id]
       );
+      await client.query(
+        'UPDATE refresh_tokens SET revoked=true WHERE user_id=$1',
+        [req.params.id]
+      ).catch(() => {});
       return rows[0] || null;
     });
 

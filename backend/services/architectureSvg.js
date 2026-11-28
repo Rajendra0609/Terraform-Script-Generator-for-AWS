@@ -69,6 +69,8 @@ const ICONS = {
   nat:        () => `<rect x="6" y="7" width="20" height="18" rx="2" fill="none" stroke-width="1.6"/><path d="M11 16 L21 16 M17 12 L21 16 L17 20" fill="none" stroke-width="1.6"/>`,
   igw:        () => `<circle cx="16" cy="16" r="10" fill="none" stroke-width="1.6"/><path d="M6 16 H26 M16 6 C11 10 11 22 16 26 C21 22 21 10 16 6 Z" fill="none" stroke-width="1.2"/>`,
   vpce:       () => `<rect x="8" y="8" width="16" height="16" rx="2" fill="none" stroke-width="1.6"/><circle cx="16" cy="16" r="3.4" fill="none" stroke-width="1.4"/>`,
+  peering:    () => `<circle cx="7" cy="16" r="4" fill="none" stroke-width="1.4"/><circle cx="25" cy="16" r="4" fill="none" stroke-width="1.4"/><path d="M11 16 H21 M18 13 L21 16 L18 19" fill="none" stroke-width="1.4"/>`,
+  route_table:()=> `<rect x="6" y="7" width="20" height="18" rx="2" fill="none" stroke-width="1.5"/><path d="M10 12 H22 M10 16 H22 M10 20 H18" fill="none" stroke-width="1.2"/>`,
   tgw:        () => `<circle cx="16" cy="16" r="4" fill="none" stroke-width="1.6"/><path d="M16 4 V12 M16 20 V28 M4 16 H12 M20 16 H28" stroke-width="1.4"/>`,
   eks:        () => `<path d="M16 5 L27 11 V21 L16 27 L5 21 V11 Z" fill="none" stroke-width="1.6"/><circle cx="16" cy="16" r="4" fill="none" stroke-width="1.4"/>`,
   eks_nodes:  () => `<rect x="5" y="9" width="9" height="9" rx="1" fill="none" stroke-width="1.4"/><rect x="18" y="9" width="9" height="9" rx="1" fill="none" stroke-width="1.4"/><rect x="11.5" y="17" width="9" height="9" rx="1" fill="none" stroke-width="1.4"/>`,
@@ -225,23 +227,31 @@ function buildVpcContainer(vpc) {
   const azBoxes = vpc.availability_zones.map(buildAzContainer);
   const azRow = layoutRow(azBoxes, { gap: 24 });
 
-  const rows = [];
+  const topItems = [];
   let igwLeaf = null;
   if (vpc.igw) {
     igwLeaf = leafFor({ id: vpc.igw.id, kind: 'igw', category: 'networking', label: 'Internet Gateway', name: vpc.igw.label, external: false });
-    rows.push(igwLeaf);
+    topItems.push(igwLeaf);
   }
-  // igw row (if present) stacked above the AZ row
+  (vpc.vpc_resources || []).forEach(resource => topItems.push(leafFor(resource)));
+  const topRow = topItems.length ? layoutRow(topItems, { gap: 16 }) : { w: 0, h: 0 };
+
+  // IGW and VPC-level resources (peering, endpoints, route tables) are
+  // stacked above the AZ/subnet hierarchy rather than attaching to one
+  // arbitrary subnet.
   let contentW = azRow.w, contentH = azRow.h;
   const children = [...azBoxes];
-  if (igwLeaf) {
-    igwLeaf.relX = Math.max(0, (azRow.w - igwLeaf.w) / 2);
-    igwLeaf.relY = 0;
-    const shiftY = igwLeaf.h + 16;
+  if (topItems.length) {
+    topItems.forEach(item => {
+      item.relY = 0;
+    });
+    const topStartX = Math.max(0, (azRow.w - topRow.w) / 2);
+    topItems.forEach(item => { item.relX += topStartX; });
+    const shiftY = topRow.h + 16;
     azBoxes.forEach(b => { b.relY += shiftY; });
     contentH = azRow.h + shiftY;
-    contentW = Math.max(azRow.w, igwLeaf.w);
-    children.unshift(igwLeaf);
+    contentW = Math.max(azRow.w, topRow.w);
+    children.unshift(...topItems);
   }
   const vpcLabel = `VPC: ${vpc.name}${vpc.cidr ? ' (' + vpc.cidr + ')' : ''}`;
   const wrapped = wrapContainer({ w: contentW, h: contentH }, 'vpc', vpcLabel, 13);
@@ -397,6 +407,14 @@ function renderLeaf(node) {
     out += `<title>Elastic IP: ${esc(r.eip)}</title>`;
     out += `<rect x="${bx - 13}" y="${by - 7}" width="26" height="13" rx="6.5" fill="#0C5A87"/>`;
     out += `<text x="${bx}" y="${by + 3}" text-anchor="middle" font-family="Segoe UI, Arial, sans-serif" font-size="8" font-weight="700" fill="#fff">EIP</text>`;
+  }
+  if (r.permissions?.length) {
+    const badgeText = r.permissions.slice(0, 2).join(' · ');
+    const badgeW = Math.min(150, badgeText.length * 5.2 + 10);
+    const badgeX = node.absX + node.w / 2 - badgeW / 2;
+    const badgeY = node.absY + node.h - 13;
+    out += `<rect x="${badgeX}" y="${badgeY}" width="${badgeW}" height="12" rx="6" fill="#FFF4E5" stroke="#D97706" stroke-width="0.8"/>`;
+    out += `<text x="${node.absX + node.w / 2}" y="${badgeY + 9}" text-anchor="middle" font-family="Segoe UI, Arial, sans-serif" font-size="7.5" font-weight="700" fill="#92400E">${esc(badgeText)}</text>`;
   }
   const textY = iconY + iconSize + 14;
   lines.forEach((line, idx) => {

@@ -231,7 +231,10 @@ router.post('/refresh', async (req, res) => {
       `SELECT * FROM refresh_tokens WHERE user_id=$1 AND token_hash=$2 AND revoked=false AND expires_at>NOW()`,
       [payload.id, tokenHash]
     );
-    if (!stored.rows.length) return res.status(401).json({ error: 'Refresh token invalid or expired' });
+    if (!stored.rows.length) {
+      clearRefreshCookie(res);
+      return res.status(401).json({ error: 'Refresh token invalid or expired' });
+    }
     await db.query('UPDATE refresh_tokens SET revoked=true WHERE id=$1', [stored.rows[0].id]);
     const userRes = await db.query('SELECT id, email, role FROM users WHERE id=$1', [payload.id]);
     if (!userRes.rows.length) return res.status(401).json({ error: 'User not found' });
@@ -241,8 +244,10 @@ router.post('/refresh', async (req, res) => {
     res.set('Cache-Control', 'no-store').set('Pragma', 'no-cache');
     res.json({ token: accessToken });
   } catch (e) {
-    if (e.name === 'JsonWebTokenError' || e.name === 'TokenExpiredError')
+    if (e.name === 'JsonWebTokenError' || e.name === 'TokenExpiredError') {
+      clearRefreshCookie(res);
       return res.status(401).json({ error: 'Refresh token invalid or expired' });
+    }
     res.status(500).json({ error: 'Token refresh failed' });
   }
 });
@@ -259,12 +264,7 @@ router.post('/logout', authMiddleware, async (req, res) => {
   // Without it the browser sees them as different cookies and never removes the
   // old one — the user appears logged out in-app but the cookie persists and
   // auto-logs them back in on the next page load via the /refresh call.
-  res.clearCookie('refreshToken', {
-    httpOnly : true,
-    secure   : process.env.NODE_ENV !== 'development',
-    sameSite : 'strict',
-    path     : '/api/auth',
-  });
+  clearRefreshCookie(res);
   res.json({ success: true });
 });
 
@@ -291,18 +291,13 @@ router.post('/forgot-password', async (req, res) => {
     // A compromised DB cannot be used to reset accounts via stolen reset tokens.
     const tokenHash = hashToken(rawToken);
     const expires   = new Date(Date.now() + 60 * 60 * 1000); // 1 hour
-    // Only store the token if the email actually exists; silently no-op otherwise.
-    await db.query(
-      'UPDATE users SET reset_token=$1, reset_token_expires_at=$2 WHERE email=$3',
+    // Store the token atomically only for a matching account and return its
+    // row so we never leak whether the address exists through timing or mail.
+    const updateResult = await db.query(
+      'UPDATE users SET reset_token=$1, reset_token_expires_at=$2 WHERE email=$3 RETURNING id',
       [tokenHash, expires, email.toLowerCase()]
     );
-    // Send the reset email only when the address is actually registered.
-    // We check the UPDATE rowCount so the API always returns 200 regardless
-    // (prevents user-enumeration: caller cannot tell if an address exists).
-    const updateResult = await db.query(
-      'SELECT id FROM users WHERE email = $1',
-      [email.toLowerCase()]
-    );
+    // Send the reset email only when the UPDATE matched a registered address.
     if (updateResult.rows.length > 0) {
       try {
         await sendPasswordReset(email.toLowerCase(), rawToken);
@@ -349,16 +344,34 @@ router.post('/reset-password', async (req, res) => {
     }
     const salt         = await bcrypt.genSalt(12);
     const password_hash = await bcrypt.hash(password, salt);
-    await db.query(
-      `UPDATE users
-       SET password_hash = $1, reset_token = NULL, reset_token_expires_at = NULL
-       WHERE id = $2`,
-      [password_hash, result.rows[0].id]
-    );
-    // Revoke all existing refresh tokens so old sessions cannot persist
-    await db.query('UPDATE refresh_tokens SET revoked=true WHERE user_id=$1', [result.rows[0].id]).catch(() => {});
+    await db.withTransaction(async (client) => {
+      const locked = await client.query(
+        `SELECT id FROM users
+         WHERE reset_token=$1 AND reset_token_expires_at>NOW()
+         FOR UPDATE`,
+        [tokenHash]
+      );
+      if (!locked.rows.length) {
+        const err = new Error('Reset token is invalid or has expired');
+        err.statusCode = 400;
+        throw err;
+      }
+      await client.query(
+        'UPDATE refresh_tokens SET revoked=true WHERE user_id=$1',
+        [locked.rows[0].id]
+      );
+      await client.query(
+        `UPDATE users
+         SET password_hash=$1, reset_token=NULL, reset_token_expires_at=NULL
+         WHERE id=$2`,
+        [password_hash, locked.rows[0].id]
+      );
+    });
     res.json({ success: true });
   } catch (e) {
+    if (e.statusCode === 400) {
+      return res.status(400).json({ error: e.message });
+    }
     console.error('[auth] reset-password error:', e.message);
     res.status(500).json({ error: 'Password reset failed' });
   }
@@ -376,6 +389,15 @@ function setRefreshCookie(res, token) {
     sameSite : 'strict',               // no cross-site sends
     maxAge   : 7 * 24 * 60 * 60 * 1000, // 7 days — matches token lifetime
     path     : '/api/auth',            // narrowest path that covers /refresh & /logout
+  });
+}
+
+function clearRefreshCookie(res) {
+  res.clearCookie('refreshToken', {
+    httpOnly : true,
+    secure   : process.env.NODE_ENV !== 'development',
+    sameSite : 'strict',
+    path     : '/api/auth',
   });
 }
 

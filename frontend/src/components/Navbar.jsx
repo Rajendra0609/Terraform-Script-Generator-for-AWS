@@ -3,6 +3,8 @@ import { Link, useNavigate, useLocation } from 'react-router-dom';
 import { useAuth } from '../contexts/AuthContext';
 import { awsAPI, projectsAPI } from '../api/client';
 import AwsCredentialsModal from './AwsCredentialsModal';
+import GlobalSearch from './GlobalSearch';
+import NotificationCenter from './NotificationCenter';
 import { getLastProjectId } from '../utils/lastProjectStorage';
 import { APP_VERSION } from '../version';
 
@@ -58,6 +60,7 @@ export default function Navbar() {
   // across every account on the browser).
   const lastProjectId = getLastProjectId(user?.id);
   const historyHref = lastProjectId ? `/history/${lastProjectId}` : '/history';
+  const projectFeaturePath = (base) => lastProjectId ? `${base}/${lastProjectId}` : base;
   const isAdmin = user?.role === 'admin';
 
   const checkAwsStatus = React.useCallback(() => {
@@ -176,6 +179,10 @@ export default function Navbar() {
       { icon: '🧪', label: 'Studio', to: '/studio' },
       { icon: '🕘', label: 'History', to: historyHref },
       { icon: '👥', label: 'Team', to: '/team', badge: pendingInvites > 0 ? pendingInvites : null },
+      { icon: '🗺️', label: 'AWS Diagram', to: projectFeaturePath('/aws-diagram') },
+      { icon: '📤', label: 'Vars & Outputs', to: projectFeaturePath('/vars-outputs') },
+      { icon: '✨', label: 'Learn (AI)', to: projectFeaturePath('/learn') },
+      { icon: '🧩', label: 'Labs & Interview', to: projectFeaturePath('/labs') },
       ...(isAdmin ? [{ icon: '🛠', label: 'Admin', to: '/admin' }] : []),
     ] : [];
 
@@ -187,6 +194,10 @@ export default function Navbar() {
         </Link>
 
         <div style={{ flex: 1 }} />
+
+        {user && (
+          <NotificationCenter onNavigate={(href) => nav(href)} />
+        )}
 
         {user && (
           <span style={{ position: 'relative', marginRight: 8 }}>
@@ -263,7 +274,7 @@ export default function Navbar() {
       </span>
 
       {user && (
-        <div style={{ display: 'flex', alignItems: 'center', gap: 2 }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 2, maxWidth: '62vw', overflowX: 'auto', scrollbarWidth: 'thin', flexShrink: 1 }}>
           <Link to="/dashboard" style={s.navLink(isActive('/dashboard'))}>
             <span className="navbar-emoji">🏠</span>{' '}Dashboard
           </Link>
@@ -282,6 +293,18 @@ export default function Navbar() {
               }}>{pendingInvites}</span>
             )}
           </Link>
+          <Link to={projectFeaturePath('/aws-diagram')} style={s.navLink(isActive('/aws-diagram'))}>
+            AWS Diagram
+          </Link>
+          <Link to={projectFeaturePath('/vars-outputs')} style={s.navLink(isActive('/vars-outputs'))}>
+            Vars & Outputs
+          </Link>
+          <Link to={projectFeaturePath('/learn')} style={s.navLink(isActive('/learn'))}>
+            Learn <span style={{ color: '#059669' }}>AI</span>
+          </Link>
+          <Link to={projectFeaturePath('/labs')} style={s.navLink(isActive('/labs'))}>
+            Labs & Interview
+          </Link>
           {isAdmin && (
             <Link to="/admin" style={s.navLink(isActive('/admin'))}>
               🛠 Admin
@@ -293,6 +316,12 @@ export default function Navbar() {
       <div style={{ flex: 1 }} />
 
       <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+        {user && (
+          <NotificationCenter onNavigate={(href) => nav(href)} />
+        )}
+        {user && (
+          <GlobalSearch onNavigate={(href) => nav(href)} />
+        )}
         {user && (
           <button
             onClick={() => setShowAwsModal(true)}

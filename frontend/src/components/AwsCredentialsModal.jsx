@@ -17,6 +17,7 @@ export default function AwsCredentialsModal({ onClose }) {
   const [form, setForm] = useState({
     access_key_id:     '',
     secret_access_key: '',
+    session_token:     '',
     aws_region:        DEFAULT_AWS_REGION,
     label:             'My AWS Account',
   });
@@ -54,6 +55,7 @@ export default function AwsCredentialsModal({ onClose }) {
       const res = await awsAPI.saveCredentials({
         access_key_id:     form.access_key_id.trim(),
         secret_access_key: form.secret_access_key.trim(),
+        ...(form.session_token.trim() ? { session_token: form.session_token.trim() } : {}),
         aws_region:        form.aws_region,
         label:             form.label.trim() || 'My AWS Account',
       });
@@ -70,7 +72,7 @@ export default function AwsCredentialsModal({ onClose }) {
       // Refresh displayed metadata
       const r = await awsAPI.getCredentials();
       setExisting(r.data.credentials);
-      setForm(f => ({ ...f, access_key_id: '', secret_access_key: '' }));
+      setForm(f => ({ ...f, access_key_id: '', secret_access_key: '', session_token: '' }));
     } catch (err) {
       const data = err.response?.data;
       let msg = data?.error || err.message || 'Failed to save credentials.';
@@ -241,6 +243,19 @@ export default function AwsCredentialsModal({ onClose }) {
               >
                 {showSecret ? '🙈' : '👁'}
               </button>
+            </div>
+
+            <div style={{ marginBottom: 16, position: 'relative' }}>
+              <label style={labelStyle}>Session Token (only for temporary ASIA credentials)</label>
+              <input
+                name="session_token"
+                value={form.session_token}
+                onChange={handleChange}
+                type={showSecret ? 'text' : 'password'}
+                placeholder="Optional AWS session token"
+                autoComplete="new-password"
+                style={{ ...inputStyle, paddingRight: 44 }}
+              />
             </div>
 
             {error && (

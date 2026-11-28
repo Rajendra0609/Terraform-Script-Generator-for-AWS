@@ -151,6 +151,9 @@ async function storeState(state) {
     await client.set(`oauth:state:${state}`, '1', 'EX', STATE_TTL_SECONDS);
     return;
   } catch (err) {
+    if (process.env.NODE_ENV === 'production') {
+      throw new Error('OAuth state storage is unavailable');
+    }
     console.warn('[oauth] storeState: Redis unavailable, using in-process fallback:', err.message);
   }
   _stateStore.set(state, Date.now() + STATE_TTL_MS);
@@ -167,6 +170,7 @@ async function consumeState(state) {
     const val = await client.getdel(`oauth:state:${state}`);
     return val !== null;
   } catch (err) {
+    if (process.env.NODE_ENV === 'production') return false;
     console.warn('[oauth] consumeState: Redis unavailable, using in-process fallback:', err.message);
   }
   const exp = _stateStore.get(state);
@@ -304,7 +308,11 @@ router.get('/google', async (req, res) => {
     });
   }
   const state = generateState();
-  await storeState(state);
+  try {
+    await storeState(state);
+  } catch (err) {
+    return res.status(503).json({ error: 'OAuth is temporarily unavailable. Please try again.' });
+  }
 
   const params = new URLSearchParams({
     client_id:     GOOGLE_CLIENT_ID,
@@ -427,7 +435,11 @@ router.get('/github', async (req, res) => {
     });
   }
   const state = generateState();
-  await storeState(state);
+  try {
+    await storeState(state);
+  } catch (err) {
+    return res.status(503).json({ error: 'OAuth is temporarily unavailable. Please try again.' });
+  }
 
   const params = new URLSearchParams({
     client_id:    GITHUB_CLIENT_ID,

@@ -56,7 +56,7 @@ function Btn({ onClick, children, variant = 'default', disabled, loading, small 
  *   currentUser — { id, email, role }
  *   compact    — if true, show collapsed summary
  */
-export default function ChangeRequestPanel({ projectId, versions = [], currentUser, compact }) {
+export default function ChangeRequestPanel({ projectId, versions = [], currentUser, compact, onSelectionChange }) {
   const [crs, setCRs]        = useState([]);
   const [loading, setLoading] = useState(true);
   const [selected, setSelected] = useState(null);  // full CR view
@@ -149,7 +149,10 @@ export default function ChangeRequestPanel({ projectId, versions = [], currentUs
             key={cr.id}
             cr={cr}
             currentUser={currentUser}
-            onSelect={() => setSelected(cr)}
+            onSelect={() => {
+              setSelected(cr);
+              onSelectionChange?.(cr.status === 'approved' ? cr.id : null);
+            }}
             onRefresh={load}
           />
         ))}

@@ -3,13 +3,13 @@ import API from '../api/client';
 import { DEFAULT_AWS_REGION } from '../utils/awsRegions';
 import { copyToClipboard } from '../utils/clipboard';
 
-const ENVS = ['dev','staging','prod'];
-const ENV_COLORS = { dev:'#10B981', staging:'#F59E0B', prod:'#EF4444' };
+const ENVS = ['dev','test','stage','prod'];
+const ENV_COLORS = { dev:'#10B981', test:'#3B82F6', stage:'#F59E0B', prod:'#EF4444' };
 
 export default function MultiEnvPanel({ c, project, variables = [], onClose }) {
-  const [activeEnvs, setActiveEnvs] = useState(['dev','staging','prod']);
-  const [customVars, setCustomVars] = useState({ dev:{}, staging:{}, prod:{} });
-  const [extraVars, setExtraVars]   = useState([]); // [{name,type,description,dev,staging,prod}]
+  const [activeEnvs, setActiveEnvs] = useState(['dev','test','stage','prod']);
+  const [customVars, setCustomVars] = useState({ dev:{}, test:{}, stage:{}, prod:{} });
+  const [extraVars, setExtraVars]   = useState([]); // [{name,type,description,dev,test,stage,prod}]
   const [files, setFiles]           = useState(null);
   const [activeFile, setActiveFile] = useState('');
   const [loading, setLoading]       = useState(false);
@@ -17,7 +17,7 @@ export default function MultiEnvPanel({ c, project, variables = [], onClose }) {
   const [copyError, setCopyError]   = useState('');
   const [tab, setTab]               = useState('vars'); // vars | files
 
-  const addVar = () => setExtraVars(v=>[...v,{name:'',type:'string',description:'',dev:'',staging:'',prod:''}]);
+  const addVar = () => setExtraVars(v=>[...v,{name:'',type:'string',description:'',dev:'',test:'',stage:'',prod:''}]);
   const removeVar = idx => setExtraVars(v=>v.filter((_,i)=>i!==idx));
   const updateVar = (idx, field, val) => setExtraVars(v=>v.map((vr,i)=>i===idx?{...vr,[field]:val}:vr));
 
@@ -71,7 +71,7 @@ export default function MultiEnvPanel({ c, project, variables = [], onClose }) {
           <div style={{fontSize:22}}>⚙</div>
           <div style={{flex:1}}>
             <div style={{fontSize:15,fontWeight:700,color:c.fg}}>Multi-Environment Config</div>
-            <div style={{fontSize:11,color:c.fg3}}>Generate separate .tfvars files for dev / staging / prod</div>
+            <div style={{fontSize:11,color:c.fg3}}>Generate separate .tfvars files for dev / test / stage / prod</div>
           </div>
           <button onClick={onClose} style={{background:'none',border:'none',color:c.fg3,cursor:'pointer',fontSize:22,lineHeight:1,padding:4}}>×</button>
         </div>
@@ -107,13 +107,13 @@ export default function MultiEnvPanel({ c, project, variables = [], onClose }) {
                     {activeEnvs.map(env=><div key={env} style={{padding:'8px 12px',fontSize:11,fontWeight:700,color:ENV_COLORS[env],textTransform:'uppercase'}}>{env}</div>)}
                   </div>
                   {[
-                    {key:'instance_type',label:'Instance Type',default:{dev:'t3.micro',staging:'t3.small',prod:'t3.medium'}},
-                    {key:'db_instance_class',label:'DB Instance Class',default:{dev:'db.t3.micro',staging:'db.t3.small',prod:'db.t3.medium'}},
-                    {key:'min_capacity',label:'Min Capacity',default:{dev:'1',staging:'1',prod:'2'}},
-                    {key:'max_capacity',label:'Max Capacity',default:{dev:'2',staging:'4',prod:'10'}},
-                    {key:'multi_az',label:'Multi-AZ RDS',default:{dev:'false',staging:'false',prod:'true'}},
-                    {key:'deletion_protection',label:'Deletion Protection',default:{dev:'false',staging:'true',prod:'true'}},
-                    {key:'log_retention_days',label:'Log Retention Days',default:{dev:'7',staging:'14',prod:'90'}},
+                    {key:'instance_type',label:'Instance Type',default:{dev:'t3.micro',test:'t3.micro',stage:'t3.small',prod:'t3.medium'}},
+                    {key:'db_instance_class',label:'DB Instance Class',default:{dev:'db.t3.micro',test:'db.t3.micro',stage:'db.t3.small',prod:'db.t3.medium'}},
+                    {key:'min_capacity',label:'Min Capacity',default:{dev:'1',test:'1',stage:'1',prod:'2'}},
+                    {key:'max_capacity',label:'Max Capacity',default:{dev:'2',test:'3',stage:'4',prod:'10'}},
+                    {key:'multi_az',label:'Multi-AZ RDS',default:{dev:'false',test:'false',stage:'false',prod:'true'}},
+                    {key:'deletion_protection',label:'Deletion Protection',default:{dev:'false',test:'false',stage:'true',prod:'true'}},
+                    {key:'log_retention_days',label:'Log Retention Days',default:{dev:'7',test:'3',stage:'14',prod:'90'}},
                   ].map(row=>(
                     <div key={row.key} style={{display:'grid',gridTemplateColumns:`180px ${activeEnvs.map(()=>'1fr').join(' ')}`,borderBottom:`1px solid ${c.bd}`}}>
                       <div style={{padding:'8px 12px',fontSize:12,color:c.fg2,display:'flex',alignItems:'center'}}>{row.label}</div>

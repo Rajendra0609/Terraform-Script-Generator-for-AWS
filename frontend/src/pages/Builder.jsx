@@ -9,11 +9,8 @@ import PlanDiffPanel from '../components/PlanDiffPanel';
 import SecurityFindings from '../components/SecurityFindings';
 import CostBadge from '../components/CostBadge';
 import ResourceGraph from '../components/ResourceGraph';
-import ArchitectureDiagram from '../components/ArchitectureDiagram';
 import PresetsPanel from '../components/PresetsPanel';
 import LintPanel from '../components/LintPanel';
-import VariablesEditor from '../components/VariablesEditor';
-import OutputsEditor from '../components/OutputsEditor';
 import sanitizeHcl from '../utils/sanitizeHcl';
 import { useToast, ToastContainer } from '../components/Toast';
 import { useTheme } from '../contexts/ThemeContext';
@@ -21,11 +18,8 @@ import { projectsAPI, templatesAPI, terraformAPI, jobsAPI } from '../api/client'
 import { generateHCL, buildFullHCL, buildSplitHCL, detectSecretsInHcl } from '../engine/templateEngine';
 import { getAwsRegionLabel, DEFAULT_AWS_REGION } from '../utils/awsRegions';
 import { applyWiringToAll } from '../utils/dependencyWiring';
-import HclExplainer from '../components/HclExplainer';
-import InterviewPanel from '../components/InterviewPanel';
 import { ApplyStatusPanel } from '../components/ApplyStatusPanel';
 import { awsAPI } from '../api/client';
-import ScenarioLabs from '../components/ScenarioLabs';
 import ArchPatternPicker from '../components/ArchPatternPicker';
 import IamPolicyModal from '../components/IamPolicyModal';
 import StateInspector from '../components/StateInspector';
@@ -34,6 +28,8 @@ import ModuleRegistry from '../components/ModuleRegistry';
 import MultiEnvPanel from '../components/MultiEnvPanel';
 import BackendGenerator from '../components/BackendGenerator';
 import TerragruntPanel from '../components/TerragruntPanel';
+import GitHubPanel from '../components/GitHubPanel';
+import ModuleAnalyzerPanel from '../components/ModuleAnalyzerPanel';
 import { useAuth } from '../contexts/AuthContext';
 import { setLastProjectId } from '../utils/lastProjectStorage';
 
@@ -398,6 +394,9 @@ export default function Builder() {
   const [showMultiEnv, setShowMultiEnv]             = useState(false);
   const [showBackendGen, setShowBackendGen]          = useState(false);
   const [showTerragrunt, setShowTerragrunt]         = useState(false);
+  const [showGitHubPanel, setShowGitHubPanel]       = useState(false);
+  const [showModuleAnalyzer, setShowModuleAnalyzer] = useState(false);
+  const [changeRequestId, setChangeRequestId]       = useState(null);
   const [checkovResult, setCheckovResult] = useState(null);
   const [costEstimate, setCostEstimate]   = useState(null);
   const [logLines, setLogLines]           = useState([]);
@@ -476,6 +475,11 @@ export default function Builder() {
     setLastProjectId(user?.id, projectId);
     projectsAPI.get(projectId).then(r => {
       setProject(r.data);
+      const backendConfig = typeof r.data.backend_config === 'string'
+        ? (() => { try { return JSON.parse(r.data.backend_config); } catch (_) { return {}; } })()
+        : (r.data.backend_config || {});
+      setVariables(backendConfig.variables && typeof backendConfig.variables === 'object' ? backendConfig.variables : {});
+      setOutputs(backendConfig.outputs && typeof backendConfig.outputs === 'object' ? backendConfig.outputs : {});
       if (r.data.resources?.length) {
         const mapped = r.data.resources.map(res => {
           // Parse config/variables/outputs/lifecycle_config if they came back as strings from DB
@@ -828,6 +832,12 @@ export default function Builder() {
         annotations:      r.annotations || '',
       }));
       await projectsAPI.saveResources(projectId, res, sanitizeHcl(fullHCL)); // BUG-005 fix: pass fullHCL so last_hcl includes provider/backend/variables blocks
+      const currentBackendConfig = typeof project?.backend_config === 'string'
+        ? (() => { try { return JSON.parse(project.backend_config); } catch (_) { return {}; } })()
+        : (project?.backend_config || {});
+      await projectsAPI.update(projectId, {
+        backend_config: { ...currentBackendConfig, variables, outputs },
+      });
       await projectsAPI.saveVersion(projectId, { full_hcl: sanitizeHcl(fullHCL), resource_count: resources.length });
       setLastSaved(new Date());
       show('✓ Project saved', 'success');
@@ -1001,6 +1011,8 @@ export default function Builder() {
           <DropdownItem onClick={() => setShowIamModal(true)} disabled={!resources.length}>IAM Policy Generator</DropdownItem>
           <DropdownItem onClick={() => setShowStateInspector(true)}>State Inspector</DropdownItem>
           <DropdownItem onClick={() => setShowModuleRegistry(true)}>Module Registry</DropdownItem>
+          <DropdownItem onClick={() => setShowModuleAnalyzer(true)}>Module Analyzer</DropdownItem>
+          <DropdownItem onClick={() => setShowGitHubPanel(true)}>GitHub Integration</DropdownItem>
           <DropdownItem divider />
           <DropdownItem onClick={() => setShowMultiEnv(true)}>Multi-Environment</DropdownItem>
           <DropdownItem onClick={() => setShowBackendGen(true)}>Remote Backend</DropdownItem>
@@ -1155,10 +1167,6 @@ export default function Builder() {
           <div style={{ display: 'flex', alignItems: 'center', borderBottom: '1px solid #E2E8F0', background: '#F8FAFC', flexShrink: 0 }}>
             <ViewTab id="code"  label="Code"             active={viewMode === 'code'}  onClick={() => setViewMode('code')}  c={c} />
             <ViewTab id="graph" label="Graph"            active={viewMode === 'graph'} onClick={() => setViewMode('graph')} c={c} />
-            <ViewTab id="awsdiagram" label="AWS Diagram"  active={viewMode === 'awsdiagram'} onClick={() => setViewMode('awsdiagram')} c={c} />
-            <ViewTab id="vars"  label="Vars & Outputs"   active={viewMode === 'vars'}  onClick={() => setViewMode('vars')}  c={c} />
-            <ViewTab id="learn" label={`Learn${activeResource ? ' - ' + (activeResource.label || '').split(' ')[0] : ''}`} active={viewMode === 'learn'} onClick={() => setViewMode('learn')} c={c} badge="✨ AI" />
-            <ViewTab id="labs"  label="Labs & Interview" active={viewMode === 'labs'}  onClick={() => setViewMode('labs')}  c={c} />
             <div style={{ flex: 1 }} />
             {/* Sync pulse indicator — appears when config changes update code */}
             <div style={{
@@ -1294,6 +1302,7 @@ export default function Builder() {
                           projectId={projectId}
                           versions={versions}
                           currentUser={null}
+                          onSelectionChange={setChangeRequestId}
                         />
                       </div>
                     )}
@@ -1305,6 +1314,7 @@ export default function Builder() {
                           projectId={projectId}
                           runner={project?.runner_mode || 'auto'}
                           hasCredentials={hasCredentials}
+                          changeRequestId={changeRequestId}
                           onComplete={(result) => {
                             setApplyResult(result);
                             if (result?.success) show('✅ Apply succeeded', 'success');
@@ -1335,51 +1345,6 @@ export default function Builder() {
                   setResources(updated);
                 }}
               />
-            </div>
-          )}
-
-          {/* -- AWS Architecture Diagram view --------------------------------- */}
-          {viewMode === 'awsdiagram' && (
-            <div style={{ flex: 1, overflow: 'hidden', display: 'flex', minHeight: 0 }}>
-              <ArchitectureDiagram c={c} hcl={fullHCL} />
-            </div>
-          )}
-
-          {/* -- Vars & Outputs view ------------------------------------------ */}
-          {viewMode === 'vars' && (
-            <div style={{ flex: 1, overflow: 'auto', padding: 20 }}>
-              <div style={{ fontSize: 12, color: '#6B7280', marginBottom: 16, padding: '8px 12px', background: '#F9FAFB', borderRadius: 8, border: '1px solid #E5E7EB' }}>
-                Variables and outputs are written to <code style={{ fontFamily: 'JetBrains Mono, monospace', color: '#059669' }}>variables.tf</code> and <code style={{ fontFamily: 'JetBrains Mono, monospace', color: '#059669' }}>outputs.tf</code> in all exports.
-              </div>
-              <VariablesEditor variables={variables} onChange={setVariables} />
-              <hr style={{ border: 'none', borderTop: '1px solid #E5E7EB', margin: '20px 0' }} />
-              <OutputsEditor outputs={outputs} onChange={setOutputs} />
-            </div>
-          )}
-
-          {/* -- Learn view --------------------------------------------------- */}
-          {viewMode === 'learn' && (
-            // ensure flex children can shrink so inner auto-overflow scroll works
-            <div style={{ flex: 1, display: 'flex', overflow: 'hidden', minHeight: 0 }}>
-              <div style={{ flex: 1, overflow: 'hidden', minHeight: 0 }}>
-                <HclExplainer hcl={activeResource?.hcl_output || fullHCL} c={c} />
-              </div>
-            </div>
-          )}
-
-          {/* -- Labs view ---------------------------------------------------- */}
-          {viewMode === 'labs' && (
-            <div style={{ flex: 1, overflow: 'hidden', display: 'flex', minHeight: 0 }}>
-              <div style={{ flex: 1, overflow: 'hidden', minHeight: 0, borderRight: '1px solid #E5E7EB' }}>
-                <ScenarioLabs c={c} onApplyPattern={(patternId) => {
-                  setShowArchPatterns(false);
-                  setViewMode('code');
-                  show('Lab pattern loaded — add the services from the sidebar', 'info');
-                }} />
-              </div>
-              <div style={{ flex: 1, overflow: 'hidden', display: 'flex', flexDirection: 'column' }}>
-                <InterviewPanel resources={resources} c={c} />
-              </div>
             </div>
           )}
 
@@ -1446,6 +1411,12 @@ export default function Builder() {
       )}
       {showTerragrunt && (
         <TerragruntPanel c={c} project={project} resources={resources} onClose={() => setShowTerragrunt(false)} />
+      )}
+      {showGitHubPanel && (
+        <GitHubPanel c={c} projectId={projectId} onClose={() => setShowGitHubPanel(false)} />
+      )}
+      {showModuleAnalyzer && (
+        <ModuleAnalyzerPanel c={c} hcl={fullHCL} onClose={() => setShowModuleAnalyzer(false)} />
       )}
 
       {/* -- Status Bar ------------------------------------------------------- */}

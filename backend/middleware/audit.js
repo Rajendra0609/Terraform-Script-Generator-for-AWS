@@ -42,7 +42,7 @@ function attachAuditResponseHook(req, res, next) {
       const userId     = req.user?.id || null;
       const action     = req._auditAction;
       const method     = req.method;
-      const path       = req.originalUrl;
+      const path       = (req.originalUrl || req.path || '').split('?')[0];
       const statusCode = res.statusCode;
       const ip         = req.ip || req.connection?.remoteAddress || 'unknown';
 
@@ -54,7 +54,7 @@ function attachAuditResponseHook(req, res, next) {
       // Capture safe metadata only — never log full HCL or secrets
       const meta = {
         params:  req.params,
-        query:   req.query,
+        query:   sanitizeQueryForAudit(req.query),
         // Only include non-sensitive body keys
         body:    sanitizeBodyForAudit(req.body),
         success,                    // top-level for easy filtering
@@ -91,7 +91,8 @@ function sanitizeBodyForAudit(body) {
   const REDACT_KEYS = [
     'password', 'password_hash', 'secret', 'token', 'hcl', 'hcl_output', 'full_hcl',
     'access_key', 'accesskey', 'key_id', 'keyid', 'api_key', 'apikey',
-    'private_key', 'privatekey', 'credential', 'authorization',
+    'private_key', 'privatekey', 'credential', 'authorization', 'code', 'state',
+    'client_secret', 'secret_key', 'reset_token', 'verify_token',
   ];
   const safe = {};
   for (const [k, v] of Object.entries(body)) {
@@ -106,6 +107,11 @@ function sanitizeBodyForAudit(body) {
     }
   }
   return safe;
+}
+
+function sanitizeQueryForAudit(query) {
+  if (!query || typeof query !== 'object') return {};
+  return sanitizeBodyForAudit(query);
 }
 
 module.exports = { audit, attachAuditResponseHook };
