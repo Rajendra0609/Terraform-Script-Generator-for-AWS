@@ -35,6 +35,8 @@ const MIGRATION_FILES = [
   '010_fix_template_validation.sql',
   '011_phases_2_5_governance_collab_notifications.sql',
   '012_security_hardening_c11_c13.sql',
+  '013_github_connections.sql',
+  '014_aws_session_token.sql',
 ];
 
 let adminPool, scratchPool, server, baseUrl;

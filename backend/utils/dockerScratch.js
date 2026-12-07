@@ -33,11 +33,28 @@
  * hand those same absolute paths to `docker run -w <path>` unchanged.
  */
 const fs = require('fs');
+const os = require('os');
+const path = require('path');
 
 // Must match the volume name declared in docker-compose.yml.
 const SCRATCH_VOLUME_NAME = process.env.TFGEN_SCRATCH_VOLUME || 'tfgen_scratch';
 // Must match where that volume is mounted inside THIS (backend) container.
-const SCRATCH_MOUNT = process.env.TFGEN_SCRATCH_MOUNT || '/tfgen-scratch';
+// Outside Docker, /tfgen-scratch is not normally writable. Probe the default
+// mount once and fall back to a user-writable temp directory so local tests
+// and bare-node development do not fail module initialization.
+const configuredScratchMount = process.env.TFGEN_SCRATCH_MOUNT;
+function resolveScratchMount() {
+  if (configuredScratchMount) return configuredScratchMount;
+  const defaultMount = '/tfgen-scratch';
+  try {
+    fs.mkdirSync(defaultMount, { recursive: true });
+    fs.accessSync(defaultMount, fs.constants.R_OK | fs.constants.W_OK);
+    return defaultMount;
+  } catch (_) {
+    return path.join(os.tmpdir(), 'tfgen-scratch');
+  }
+}
+const SCRATCH_MOUNT = resolveScratchMount();
 
 // Pass these two args as part of any `docker run` invocation that needs to
 // see files this container wrote under SCRATCH_MOUNT.

@@ -315,6 +315,7 @@ CREATE TABLE IF NOT EXISTS user_aws_credentials (
   aws_region      VARCHAR(50)  NOT NULL,
   access_key_id   TEXT         NOT NULL,  -- stored as-is; encrypt in application layer
   secret_key_enc  TEXT         NOT NULL,  -- AES-256-GCM encrypted secret
+  session_token_enc TEXT,                  -- AES-256-GCM encrypted temporary session token
   label           VARCHAR(255) DEFAULT 'My AWS Account',
   verified_at     TIMESTAMP,              -- set when a DescribeCallerIdentity succeeds
   created_at      TIMESTAMP DEFAULT NOW(),

@@ -233,8 +233,13 @@ export const terraformAPI = {
   // Always returns { jobId, status: 'queued', wsUrl } — never blocks. The
   // caller should open connectJobWs(jobId) to stream live logs and the final
   // outcome (success/failure + plan_summary + checkov_summary).
-  apply: (hcl, projectId, runner = 'auto') =>
-    API.post('/api/terraform/apply', { hcl, project_id: projectId, runner }),
+  apply: (hcl, projectId, runner = 'auto', changeRequestId = null) =>
+    API.post('/api/terraform/apply', {
+      hcl,
+      project_id: projectId,
+      runner,
+      ...(changeRequestId ? { change_request_id: changeRequestId } : {}),
+    }),
 };
 
 /** WebSocket job stream — returns a WebSocket instance. */
@@ -245,7 +250,7 @@ export const jobsAPI = {
   // Polling fallback (for environments where WebSocket isn't available, or
   // when the frontend has reconnected and wants the final status of an
   // already-completed job).
-  get:  (jobId) => assertProjectId(jobId) ?? API.get(`/api/terraform/jobs/${jobId}`),
+  get:  (jobId) => API.get(`/api/terraform/jobs/${encodeURIComponent(jobId)}`),
   // List recent jobs — pass ?project_id= or ?type= to filter
   list: (params = {}) => API.get('/api/terraform/jobs', { params }),
 };
@@ -385,6 +390,26 @@ export const notificationsAPI = {
 // ── Phase 4: Global Search ────────────────────────────────────────────────────
 export const searchAPI = {
   search: (q, opts = {}) => API.get('/api/search', { params: { q, ...opts } }),
+};
+
+export const modulesAPI = {
+  analyze: (files) => API.post('/api/modules/analyze', { files }),
+  review:  (files) => API.post('/api/modules/review', { files }),
+  autofix: (files) => API.post('/api/modules/autofix', { files }),
+  docs:    (files, title) => API.post('/api/modules/docs', { files, title }),
+};
+
+export const githubAPI = {
+  connection: () => API.get('/api/github/connection'),
+  saveConnection: (token) => API.put('/api/github/connection', { token }),
+  deleteConnection: () => API.delete('/api/github/connection'),
+  repos: (params = {}) => API.get('/api/github/repos', { params }),
+  pulls: (owner, repo, state = 'open') =>
+    API.get(`/api/github/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/pulls`, { params: { state } }),
+  reviewPull: (owner, repo, number, post = false) =>
+    API.post(`/api/github/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/pulls/${number}/review`, { post }),
+  openProjectPullRequest: (projectId, body) =>
+    API.post(`/api/github/projects/${projectId}/pull-request`, body),
 };
 
 export default API;

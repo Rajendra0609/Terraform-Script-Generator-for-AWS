@@ -6,7 +6,7 @@
 
 ## EXECUTIVE SUMMARY
 
-TFGen today is a functionally sound, three-panel visual HCL generator. The backend ships JWT auth, rate limiting, PostgreSQL persistence, plugin-cached `terraform fmt/validate/plan`, and split-file (main.tf / variables.tf / outputs.tf) export. The frontend has 34 AWS services across 9 categories, dependency auto-wiring, module mode, dark/light theme, and project versioning. The schema is well-structured (users → projects → resources → project_versions → validation_logs).
+TFGen today is a functionally sound, three-panel visual HCL generator. The backend ships JWT auth, rate limiting, PostgreSQL persistence, plugin-cached `terraform fmt/validate/plan`, and split-file (main.tf / variables.tf / outputs.tf) export. The frontend has 186 AWS services across 12 categories, dependency auto-wiring, module mode, dark/light theme, and project versioning. The schema is well-structured (users → projects → resources → project_versions → validation_logs).
 
 **The gap between "working prototype" and "production-grade DevOps toolchain" falls into six hard problems:**
 

@@ -24,6 +24,8 @@ COPY migrate_v9_missing_services.sql /docker-entrypoint-initdb.d/09-migrate_v9_m
 COPY 010_fix_template_validation.sql /docker-entrypoint-initdb.d/10-fix_template_validation.sql
 COPY 011_phases_2_5_governance_collab_notifications.sql /docker-entrypoint-initdb.d/11-phases_2_5_governance_collab_notifications.sql
 COPY 012_security_hardening_c11_c13.sql /docker-entrypoint-initdb.d/12-security_hardening_c11_c13.sql
+COPY 013_github_connections.sql /docker-entrypoint-initdb.d/13-github-connections.sql
+COPY 014_aws_session_token.sql /docker-entrypoint-initdb.d/14-aws-session-token.sql
 
 # Standalone HEALTHCHECK (docker-compose.yml already defines an equivalent
 # check, which takes precedence there — this makes the image self-checking

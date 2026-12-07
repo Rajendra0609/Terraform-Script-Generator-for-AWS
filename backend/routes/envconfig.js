@@ -26,7 +26,9 @@ router.post('/tfvars', optionalAuth, (req, res) => {
 
   const ENV_DEFAULTS = {
     dev:     { instance_type:'t3.micro',  db_instance_class:'db.t3.micro',  min_capacity:'1', max_capacity:'2',  multi_az:'false', deletion_protection:'false', log_retention_days:'7',   enable_debug:'true',  desired_capacity:'1' },
+    test:    { instance_type:'t3.micro',  db_instance_class:'db.t3.micro',  min_capacity:'1', max_capacity:'3',  multi_az:'false', deletion_protection:'false', log_retention_days:'3',   enable_debug:'true',  desired_capacity:'1' },
     staging: { instance_type:'t3.small',  db_instance_class:'db.t3.small',  min_capacity:'1', max_capacity:'4',  multi_az:'false', deletion_protection:'true',  log_retention_days:'14',  enable_debug:'false', desired_capacity:'2' },
+    stage:   { instance_type:'t3.small',  db_instance_class:'db.t3.small',  min_capacity:'1', max_capacity:'4',  multi_az:'false', deletion_protection:'true',  log_retention_days:'14',  enable_debug:'false', desired_capacity:'2' },
     prod:    { instance_type:'t3.medium', db_instance_class:'db.t3.medium', min_capacity:'2', max_capacity:'10', multi_az:'true',  deletion_protection:'true',  log_retention_days:'90',  enable_debug:'false', desired_capacity:'2' },
     test:    { instance_type:'t3.micro',  db_instance_class:'db.t3.micro',  min_capacity:'1', max_capacity:'2',  multi_az:'false', deletion_protection:'false', log_retention_days:'3',   enable_debug:'true',  desired_capacity:'1' },
   };
@@ -395,6 +397,16 @@ terraform apply -var-file="dev.tfvars"
     'iam-policy.json': JSON.stringify(iamPolicy, null, 2),
     'BACKEND_README.md': readmeMd,
   };
+  environments.forEach(env => {
+    const safeEnv = String(env).replace(/[^a-z0-9_-]/gi, '-').toLowerCase();
+    files[`backend-${safeEnv}.tfbackend`] = [
+      `bucket         = "${bucketName}"`,
+      `key            = "${safe}/${safeEnv}/terraform.tfstate"`,
+      `region         = "${aws_region}"`,
+      `dynamodb_table = "${tableName}"`,
+      `encrypt        = true`,
+    ].join('\n');
+  });
 
   const warnings = [];
   if (!req.body.aws_account_id || req.body.aws_account_id === 'ACCOUNT_ID') {

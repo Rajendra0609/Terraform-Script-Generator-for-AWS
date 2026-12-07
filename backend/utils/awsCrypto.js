@@ -55,7 +55,7 @@ function decrypt(ciphertext) {
 async function getDecryptedAwsCredentials(userId) {
   if (!userId) return null;
   const row = await db.query(
-    'SELECT access_key_id, secret_key_enc, aws_region FROM user_aws_credentials WHERE user_id = $1',
+    'SELECT access_key_id, secret_key_enc, session_token_enc, aws_region FROM user_aws_credentials WHERE user_id = $1',
     [userId]
   );
   if (!row.rows.length) return null;
@@ -63,6 +63,7 @@ async function getDecryptedAwsCredentials(userId) {
   return {
     accessKeyId:     r.access_key_id,
     secretAccessKey: decrypt(r.secret_key_enc),
+    sessionToken:    r.session_token_enc ? decrypt(r.session_token_enc) : undefined,
     region:          r.aws_region,
   };
 }

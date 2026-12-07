@@ -16,6 +16,10 @@ const History   = lazy(() => import('./pages/History'));
 const Studio     = lazy(() => import('./pages/Studio'));
 const AdminPanel = lazy(() => import('./pages/AdminPanel'));
 const Team       = lazy(() => import('./pages/Team'));
+const AwsArchitecturePage = lazy(() => import('./pages/AwsArchitecturePage'));
+const VarsOutputsPage = lazy(() => import('./pages/VarsOutputsPage'));
+const LearnPage = lazy(() => import('./pages/LearnPage'));
+const LabsPage = lazy(() => import('./pages/LabsPage'));
 
 /** Shown while a lazy page chunk is downloading */
 function PageLoader() {
@@ -121,6 +125,14 @@ function AppContent() {
             <Route path="/admin" element={<ProtectedRoute requiredRole="admin"><AdminPanel /></ProtectedRoute>} />
             <Route path="/team" element={<ProtectedRoute><Team /></ProtectedRoute>} />
             <Route path="/team/:projectId" element={<ProtectedRoute><Team /></ProtectedRoute>} />
+            <Route path="/aws-diagram" element={<ProtectedRoute><AwsArchitecturePage /></ProtectedRoute>} />
+            <Route path="/aws-diagram/:projectId" element={<ProtectedRoute><AwsArchitecturePage /></ProtectedRoute>} />
+            <Route path="/vars-outputs" element={<ProtectedRoute><VarsOutputsPage /></ProtectedRoute>} />
+            <Route path="/vars-outputs/:projectId" element={<ProtectedRoute><VarsOutputsPage /></ProtectedRoute>} />
+            <Route path="/learn" element={<ProtectedRoute><LearnPage /></ProtectedRoute>} />
+            <Route path="/learn/:projectId" element={<ProtectedRoute><LearnPage /></ProtectedRoute>} />
+            <Route path="/labs" element={<ProtectedRoute><LabsPage /></ProtectedRoute>} />
+            <Route path="/labs/:projectId" element={<ProtectedRoute><LabsPage /></ProtectedRoute>} />
           </Routes>
         </Suspense>
       </ChunkErrorBoundary>

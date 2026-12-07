@@ -1,3 +1,6 @@
+/* eslint-disable no-template-curly-in-string */
+// Many string literals in this file are Terraform HCL text such as "${var.name}-sg".
+// The ${...} must stay literal in the generated code, so that rule is off for the file.
 import React, {
   useCallback, useEffect, useRef, useState, useMemo,
 } from 'react';
@@ -84,199 +87,7 @@ const DEFAULT_FILES = {
 };
 
 // ── Inline snippet library (ghost-text completions) ─────────────────────────
-const TERRAFORM_INLINE_SNIPPETS = [
-  {
-    pattern: /^\s*terraform\s*\{\s*$/m,
-    label: 'terraform {}',
-    insertText: [
-      '  required_version = ">= 1.5.0"',
-      '',
-      '  required_providers {',
-      '    aws = {',
-      '      source  = "hashicorp/aws"',
-      '      version = "~> 5.0"',
-      '    }',
-      '  }',
-      '}',
-    ].join('\n'),
-  },
-  {
-    pattern: /^\s*provider\s+"aws"\s*\{\s*$/m,
-    label: 'provider "aws" {}',
-    insertText: [
-      '  region = var.aws_region',
-      '',
-      '  default_tags {',
-      '    tags = {',
-      '      Project     = var.project_name',
-      '      Environment = var.environment',
-      '      ManagedBy   = "terraform"',
-      '    }',
-      '  }',
-      '}',
-    ].join('\n'),
-  },
-  {
-    pattern: /^\s*variable\s+"[\w-]+"\s*\{\s*$/m,
-    label: 'variable {} block',
-    insertText: [
-      '  description = ""',
-      '  type        = string',
-      '  default     = ""',
-      '}',
-    ].join('\n'),
-  },
-  {
-    pattern: /^\s*output\s+"[\w-]+"\s*\{\s*$/m,
-    label: 'output {} block',
-    insertText: [
-      '  description = ""',
-      '  value       = ""',
-      '}',
-    ].join('\n'),
-  },
-  {
-    pattern: /^\s*locals\s*\{\s*$/m,
-    label: 'locals {}',
-    insertText: [
-      '  common_tags = {',
-      '    Project     = var.project_name',
-      '    Environment = var.environment',
-      '    ManagedBy   = "terraform"',
-      '  }',
-      '}',
-    ].join('\n'),
-  },
-  {
-    pattern: /^\s*module\s+"[\w-]+"\s*\{\s*$/m,
-    label: 'module {} block',
-    insertText: [
-      '  source  = "./"',
-      '  version = "~> 1.0"',
-      '',
-      '  # Pass required variables',
-      '  # name = var.name',
-      '}',
-    ].join('\n'),
-  },
-  {
-    pattern: /^\s*resource\s+"aws_vpc"\s+"[\w-]+"\s*\{\s*$/m,
-    label: 'aws_vpc',
-    insertText: [
-      '  cidr_block           = "10.0.0.0/16"',
-      '  enable_dns_hostnames = true',
-      '  enable_dns_support   = true',
-      '',
-      '  tags = merge(local.common_tags, {',
-      // eslint-disable-next-line no-template-curly-in-string
-      '    Name = "${var.project_name}-vpc"',
-      '  })',
-      '}',
-    ].join('\n'),
-  },
-  {
-    pattern: /^\s*resource\s+"aws_subnet"\s+"[\w-]+"\s*\{\s*$/m,
-    label: 'aws_subnet',
-    insertText: [
-      '  vpc_id                  = aws_vpc.main.id',
-      '  cidr_block              = "10.0.1.0/24"',
-      '  availability_zone       = data.aws_availability_zones.available.names[0]',
-      '  map_public_ip_on_launch = true',
-      '',
-      '  tags = merge(local.common_tags, {',
-      // eslint-disable-next-line no-template-curly-in-string
-      '    Name = "${var.project_name}-subnet"',
-      '  })',
-      '}',
-    ].join('\n'),
-  },
-  {
-    pattern: /^\s*resource\s+"aws_security_group"\s+"[\w-]+"\s*\{\s*$/m,
-    label: 'aws_security_group',
-    insertText: [
-      // eslint-disable-next-line no-template-curly-in-string
-      '  name        = "${var.project_name}-sg"',
-      // Keep Terraform interpolation `${...}` in a JS string
-      '  description = "Security group for ${var.project_name}"',
 
-      '  vpc_id      = aws_vpc.main.id',
-      '',
-      '  ingress {',
-      '    from_port   = 443',
-      '    to_port     = 443',
-      '    protocol    = "tcp"',
-      '    cidr_blocks = ["0.0.0.0/0"]',
-      '  }',
-      '',
-      '  egress {',
-      '    from_port   = 0',
-      '    to_port     = 0',
-      '    protocol    = "-1"',
-      '    cidr_blocks = ["0.0.0.0/0"]',
-      '  }',
-      '',
-      '  tags = local.common_tags',
-      '}',
-    ].join('\n'),
-  },
-  {
-    pattern: /^\s*resource\s+"aws_instance"\s+"[\w-]+"\s*\{\s*$/m,
-    label: 'aws_instance (EC2)',
-    insertText: [
-      '  ami                    = data.aws_ami.amazon_linux.id',
-      '  instance_type          = "t3.micro"',
-      '  subnet_id              = aws_subnet.public[0].id',
-      '  vpc_security_group_ids = [aws_security_group.main.id]',
-      '',
-      '  root_block_device {',
-      '    volume_size           = 20',
-      '    volume_type           = "gp3"',
-      '    encrypted             = true',
-      '    delete_on_termination = true',
-      '  }',
-      '',
-      // eslint-disable-next-line no-template-curly-in-string
-      '  tags = merge(local.common_tags, {',
-      '    Name = "${var.project_name}-instance"',
-      '  })',
-      '}',
-    ].join('\n'),
-  },
-  {
-    pattern: /^\s*resource\s+"aws_s3_bucket"\s+"[\w-]+"\s*\{\s*$/m,
-    label: 'aws_s3_bucket',
-    insertText: [
-      // eslint-disable-next-line no-template-curly-in-string
-      '  bucket = "${var.project_name}-${var.environment}-${data.aws_caller_identity.current.account_id}"',
-      '',
-      '  tags = local.common_tags',
-      '}',
-      '',
-      'resource "aws_s3_bucket_versioning" "this" {',
-      '  bucket = aws_s3_bucket.this.id',
-      '  versioning_configuration {',
-      '    status = "Enabled"',
-      '  }',
-      '}',
-      '',
-      'resource "aws_s3_bucket_server_side_encryption_configuration" "this" {',
-      '  bucket = aws_s3_bucket.this.id',
-      '  rule {',
-      '    apply_server_side_encryption_by_default {',
-      '      sse_algorithm = "aws:kms"',
-      '    }',
-      '  }',
-      '}',
-    ].join('\n'),
-  },
-];
-
-function findInlineSnippet(text) {
-  for (const s of TERRAFORM_INLINE_SNIPPETS) {
-    if (s.pattern.test(text)) return s;
-  }
-  return null;
-}
 
 // ── LSP completion kind mapping ─────────────────────────────────────────────
 function lspCompletionKind(monaco, kind) {
@@ -299,6 +110,108 @@ function formatHoverContents(contents) {
   if (Array.isArray(contents))
     return contents.map(i => (typeof i === 'string' ? i : i.value || '')).join('\n\n');
   return contents.value || '';
+}
+
+function getLocalHclDiagnostics(text) {
+  const problems = [];
+  const lines = String(text || '').split('\n');
+  let braceDepth = 0;
+  let bracketDepth = 0;
+  let inString = false;
+  let escaped = false;
+  let blockComment = false;
+
+  lines.forEach((line, lineIndex) => {
+    const lineNumber = lineIndex + 1;
+    let cleaned = '';
+    for (let i = 0; i < line.length; i++) {
+      const ch = line[i];
+      const next = line[i + 1];
+      if (blockComment) {
+        if (ch === '*' && next === '/') { blockComment = false; i++; }
+        continue;
+      }
+      if (!inString && ch === '/' && next === '*') { blockComment = true; i++; continue; }
+      if (!inString && (ch === '#' || (ch === '/' && next === '/'))) break;
+      if (inString) {
+        cleaned += ' ';
+        if (escaped) escaped = false;
+        else if (ch === '\\') escaped = true;
+        else if (ch === '"') inString = false;
+        continue;
+      }
+      if (ch === '"') { inString = true; cleaned += ' '; continue; }
+      cleaned += ch;
+    }
+
+    for (const ch of cleaned) {
+      if (ch === '{') braceDepth++;
+      else if (ch === '}') braceDepth = Math.max(0, braceDepth - 1);
+      else if (ch === '[') bracketDepth++;
+      else if (ch === ']') bracketDepth = Math.max(0, bracketDepth - 1);
+    }
+
+    const stripped = cleaned.trim();
+    if (/^(resouce|provder|variale|outpout|moduel)\b/.test(stripped)) {
+      const typo = stripped.match(/^([A-Za-z]+)/)?.[1];
+      const correction = typo === 'resouce' ? 'resource'
+        : typo === 'provder' ? 'provider'
+          : typo === 'variale' ? 'variable'
+            : typo === 'outpout' ? 'output'
+              : typo === 'moduel' ? 'module'
+                : null;
+      if (correction) {
+        problems.push({
+          severity: 'error',
+          message: `Unknown HCL keyword "${typo}". Did you mean "${correction}"?`,
+          line: lineNumber,
+          col: Math.max(1, cleaned.indexOf(typo) + 1),
+        });
+      }
+    }
+
+    if (/^resource\s+/.test(stripped) && !/^resource\s+"[^"]+"\s+"[^"]+"/.test(stripped)) {
+      problems.push({
+        severity: 'warning',
+        message: 'Resource blocks require both a resource type and a resource name.',
+        line: lineNumber,
+        col: 1,
+      });
+    }
+  });
+
+  if (braceDepth > 0) {
+    problems.push({ severity: 'error', message: 'Unclosed Terraform block: missing one or more closing braces.', line: lines.length, col: 1 });
+  }
+  if (bracketDepth > 0) {
+    problems.push({ severity: 'error', message: 'Unclosed bracket: missing one or more closing brackets.', line: lines.length, col: 1 });
+  }
+  return problems;
+}
+
+function getStaticHoverDocumentation(word) {
+  const docs = {
+    resource: 'Declares a Terraform managed resource. Syntax: `resource "<type>" "<name>" { ... }`.',
+    variable: 'Declares an input variable. Variables can define `type`, `description`, `default`, `sensitive`, and validation rules.',
+    output: 'Declares an output value exposed after apply.',
+    module: 'Calls a reusable Terraform module. The `source` and input arguments are module-specific.',
+    provider: 'Configures a Terraform provider and is normally defined once per provider alias.',
+    data: 'Reads infrastructure information from a provider without creating or managing the resource.',
+    terraform: 'Defines Terraform required_version and required_providers, plus optional backend configuration.',
+    locals: 'Defines named local expressions reusable throughout the configuration.',
+    for_each: 'Creates one resource/module instance for each key in a map or set.',
+    count: 'Creates a fixed number of resource/module instances.',
+    depends_on: 'Creates an explicit dependency edge between Terraform resources.',
+    lifecycle: 'Controls resource lifecycle behavior such as prevent_destroy and ignore_changes.',
+  };
+  if (docs[word]) return docs[word];
+  if (/^aws_[a-z0-9_]+$/.test(word)) {
+    return `AWS Terraform resource or data source: \`${word}\`. Open the Terraform Registry for attribute and nested-block documentation.`;
+  }
+  if (/^(var|local|module)\./.test(word)) {
+    return `Terraform reference: \`${word}\`. The symbol can be resolved within the workspace using Go to Definition.`;
+  }
+  return null;
 }
 
 // ── Parse modules & providers from HCL ─────────────────────────────────────
@@ -375,10 +288,16 @@ export default function Studio() {
     retryCount: 0,
     retryDelay: 2000,
     retryTimer: null,
+    initTimer: null,
+    heartbeatTimer: null,
   });
   const connectLspRef = useRef(null);
   const [lspStatus, setLspStatus] = useState('pending');
   const [runnerMode, setRunnerMode] = useState('auto'); // 'local' | 'docker' | 'auto'
+  const runnerModeRef = useRef(runnerMode);
+  const activeFileRef = useRef(activeFile);
+  const handleValidateRef = useRef(() => {});
+  const handleFmtRef = useRef(() => {});
 
   // ── UI panels ──────────────────────────────────────────────────────────
   const [sidebarPanel, setSidebarPanel] = useState('explorer'); // 'explorer' | 'outline' | 'modules' | 'ai' | null
@@ -403,6 +322,7 @@ export default function Studio() {
 
   // ── Diagnostics / problems ─────────────────────────────────────────────
   const [problems, setProblems] = useState({}); // { filename: [{severity, message, line, col}] }
+  const [localProblems, setLocalProblems] = useState({}); // editor-side syntax diagnostics
 
   // ── Outline (document symbols) ─────────────────────────────────────────
   const [symbols, setSymbols] = useState([]);
@@ -419,9 +339,36 @@ export default function Studio() {
 
   // Keep filesRef in sync so LSP callbacks always see the latest files
   useEffect(() => { filesRef.current = files; }, [files]);
+  useEffect(() => { activeFileRef.current = activeFile; }, [activeFile]);
+  useEffect(() => { runnerModeRef.current = runnerMode; }, [runnerMode]);
 
   // ── Active file content ────────────────────────────────────────────────
   const activeContent = files[activeFile] || '';
+
+  // Real-time editor-side diagnostics. These remain available while LSP is
+  // offline and are merged with terraform-ls diagnostics in the Problems panel.
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      const local = getLocalHclDiagnostics(activeContent);
+      setLocalProblems(prev => ({ ...prev, [activeFile]: local }));
+
+      const monaco = monacoRef.current;
+      const model = modelsRef.current[activeFile];
+      if (monaco && model) {
+        monaco.editor.setModelMarkers(model, 'terraform-static', local.map(p => ({
+          severity: p.severity === 'error'
+            ? monaco.MarkerSeverity.Error
+            : monaco.MarkerSeverity.Warning,
+          message: p.message,
+          startLineNumber: p.line,
+          startColumn: p.col,
+          endLineNumber: p.line,
+          endColumn: p.col + 1,
+        })));
+      }
+    }, 450);
+    return () => clearTimeout(timer);
+  }, [activeContent, activeFile]);
 
   // ── Parsed modules for current active file ─────────────────────────────
   const parsed = useMemo(() => parseModulesFromHcl(activeContent), [activeContent]);
@@ -459,7 +406,7 @@ export default function Studio() {
       const timer = setTimeout(() => {
         lspRef.current.pending.delete(id);
         reject(new Error('LSP request timed out'));
-      }, 15000);
+      }, 30000);
       lspRef.current.pending.set(id, {
         resolve: (v) => { clearTimeout(timer); resolve(v); },
         reject:  (e) => { clearTimeout(timer); reject(e); },
@@ -527,7 +474,33 @@ export default function Studio() {
       // before the handshake finishes, which violates LSP and corrupts the session.
       lspRef.current.retryCount = 0;
       lspRef.current.retryDelay = 2000;
+      if (lspRef.current.retryTimer) {
+        clearTimeout(lspRef.current.retryTimer);
+        lspRef.current.retryTimer = null;
+      }
       setLspStatus('initialising…');
+
+      if (lspRef.current.heartbeatTimer) clearInterval(lspRef.current.heartbeatTimer);
+      lspRef.current.heartbeatTimer = setInterval(() => {
+        if (ws.readyState === WebSocket.OPEN) {
+          try {
+            ws.send(JSON.stringify({
+              jsonrpc: '2.0',
+              method: 'tfgen/ping',
+              params: { ts: Date.now() },
+            }));
+          } catch (_) {}
+        }
+      }, 25000);
+
+      if (lspRef.current.initTimer) clearTimeout(lspRef.current.initTimer);
+      lspRef.current.initTimer = setTimeout(() => {
+        if (!lspRef.current.open) {
+          setLspStatus('offline (init timed out — reconnecting)');
+          try { ws.close(1011, 'Initialization timeout'); } catch (_) {}
+        }
+      }, 45000);
+
       try {
         await sendLspRequest('initialize', {
           processId: null,
@@ -572,6 +545,10 @@ export default function Studio() {
         // Only mark open AFTER the full handshake — prevents premature didChange
         lspRef.current.open = true;
         lspRef.current.openedDocs = new Set(); // fresh tracker for this session
+        if (lspRef.current.initTimer) {
+          clearTimeout(lspRef.current.initTimer);
+          lspRef.current.initTimer = null;
+        }
         setLspStatus('ready');
 
         // Open all files on connect — use ref so we always see the latest file
@@ -581,13 +558,23 @@ export default function Studio() {
         }
       } catch (err) {
         lspRef.current.open = false;
-        setLspStatus('offline (init failed)');
+        setLspStatus('offline (init failed — reconnecting)');
+        if (lspRef.current.initTimer) {
+          clearTimeout(lspRef.current.initTimer);
+          lspRef.current.initTimer = null;
+        }
+        try { ws.close(1011, 'Initialization failed'); } catch (_) {}
       }
     };
 
     ws.onmessage = (ev) => {
       try {
         const payload = JSON.parse(ev.data);
+
+        if (payload.method === 'tfgen/pong') {
+          if (lspRef.current.open) setLspStatus('ready');
+          return;
+        }
 
         // Resolve pending requests
         if (payload.id != null && lspRef.current.pending.has(payload.id)) {
@@ -644,6 +631,14 @@ export default function Studio() {
     ws.onclose = (ev) => {
       lspRef.current.open = false;
       lspRef.current.ws   = null;
+      if (lspRef.current.heartbeatTimer) {
+        clearInterval(lspRef.current.heartbeatTimer);
+        lspRef.current.heartbeatTimer = null;
+      }
+      if (lspRef.current.initTimer) {
+        clearTimeout(lspRef.current.initTimer);
+        lspRef.current.initTimer = null;
+      }
       // BUG FIX: code 4001 means the backend confirmed terraform-ls isn't
       // installed / TF_LSP_PATH is wrong (see terraformLsp.js's
       // _handleSpawnError/_onProcessError) — every retry would fail with
@@ -658,16 +653,21 @@ export default function Studio() {
         setLspStatus('offline — terraform-ls not installed (see Output panel for install steps)');
         return;
       }
-      if (lspRef.current.retryCount < 5) {
+      if (ev.code === 1012) {
+        setLspStatus('pending');
+        return;
+      }
+      if (ev.code === 1008) {
+        setLspStatus('offline — too many editor sessions (close another Studio tab, then reconnect)');
+      } else {
         const delay = lspRef.current.retryDelay;
-        lspRef.current.retryDelay   = Math.min(delay * 2, 30000);
-        lspRef.current.retryCount  += 1;
-        setLspStatus(`offline (retry ${lspRef.current.retryCount}/5 in ${(delay / 1000).toFixed(0)}s…)`);
+        lspRef.current.retryDelay = Math.min(delay * 2, 30000);
+        lspRef.current.retryCount += 1;
+        setLspStatus(`offline (auto-retry ${lspRef.current.retryCount} in ${(delay / 1000).toFixed(0)}s…)`);
+        if (lspRef.current.retryTimer) clearTimeout(lspRef.current.retryTimer);
         lspRef.current.retryTimer = setTimeout(() => {
           connectLspRef.current?.();
         }, delay);
-      } else {
-        setLspStatus('offline — install terraform-ls and set TF_LSP_PATH');
       }
     };
 
@@ -679,6 +679,24 @@ export default function Studio() {
       }
     };
   }, [sendLspRequest, sendLspNotification, openLspDocument, addTermLine]);
+
+  const reconnectLsp = useCallback(() => {
+    if (lspRef.current.retryTimer) clearTimeout(lspRef.current.retryTimer);
+    if (lspRef.current.initTimer) clearTimeout(lspRef.current.initTimer);
+    if (lspRef.current.heartbeatTimer) clearInterval(lspRef.current.heartbeatTimer);
+    lspRef.current.retryTimer = null;
+    lspRef.current.initTimer = null;
+    lspRef.current.heartbeatTimer = null;
+    lspRef.current.retryCount = 0;
+    lspRef.current.retryDelay = 2000;
+    lspRef.current.open = false;
+    if (lspRef.current.ws) {
+      try { lspRef.current.ws.close(1012, 'Manual reconnect'); } catch (_) {}
+    }
+    lspRef.current.ws = null;
+    setLspStatus('pending');
+    setTimeout(() => connectLspRef.current?.(), 100);
+  }, []);
 
   // ════════════════════════════════════════════════════════════════════════
   // Monaco: language & providers setup
@@ -775,7 +793,7 @@ export default function Studio() {
       modelsRef.current[fn] = model;
     }
     // Set active model
-    editor.setModel(modelsRef.current[activeFile]);
+    editor.setModel(modelsRef.current[activeFileRef.current]);
 
     // Track cursor position for status bar
     editor.onDidChangeCursorPosition(e => {
@@ -855,6 +873,35 @@ export default function Studio() {
           position.lineNumber, word.startColumn,
           position.lineNumber, word.endColumn,
         );
+        const workspaceText = Object.values(filesRef.current).join('\n');
+        const dynamic = [];
+        for (const match of workspaceText.matchAll(/variable\s+"([^"]+)"/g)) {
+          dynamic.push({
+            label: `var.${match[1]}`,
+            detail: 'Workspace variable',
+            kind: monaco.languages.CompletionItemKind.Variable,
+            insertText: `var.${match[1]}`,
+            range: fallbackRange,
+          });
+        }
+        for (const match of workspaceText.matchAll(/module\s+"([^"]+)"/g)) {
+          dynamic.push({
+            label: `module.${match[1]}`,
+            detail: 'Workspace module',
+            kind: monaco.languages.CompletionItemKind.Module,
+            insertText: `module.${match[1]}`,
+            range: fallbackRange,
+          });
+        }
+        for (const match of workspaceText.matchAll(/resource\s+"(aws_[^"]+)"\s+"([^"]+)"/g)) {
+          dynamic.push({
+            label: `${match[1]}.${match[2]}`,
+            detail: 'Workspace resource reference',
+            kind: monaco.languages.CompletionItemKind.Reference,
+            insertText: `${match[1]}.${match[2]}`,
+            range: fallbackRange,
+          });
+        }
         return {
           suggestions: [
             { label: 'resource',  detail: 'resource block',  kind: monaco.languages.CompletionItemKind.Keyword,
@@ -885,6 +932,15 @@ export default function Studio() {
               label: kw, detail: 'Terraform keyword', kind: monaco.languages.CompletionItemKind.Keyword,
               insertText: kw, range: fallbackRange,
             })),
+            ...dynamic,
+            ...['aws_instance','aws_vpc','aws_subnet','aws_internet_gateway','aws_nat_gateway','aws_route_table','aws_security_group','aws_s3_bucket','aws_iam_role','aws_db_instance','aws_lb','aws_lambda_function','aws_eks_cluster'].map(type => ({
+              label: type,
+              detail: 'AWS Terraform resource type',
+              kind: monaco.languages.CompletionItemKind.Class,
+              insertText: `resource "${type}" "${'$'}{1:name}" {\n  $0\n}`,
+              insertTextRules: monaco.languages.CompletionItemInsertTextRule.InsertAsSnippet,
+              range: fallbackRange,
+            })),
           ],
         };
       },
@@ -893,7 +949,26 @@ export default function Studio() {
     // 2. Hover
     monaco.languages.registerHoverProvider(LANG, {
       provideHover: async (model, position) => {
-        if (!lspRef.current.open) return null;
+        if (!lspRef.current.open) {
+          const word = model.getWordAtPosition(position);
+          if (!word) return null;
+          const line = model.getLineContent(position.lineNumber);
+          const before = line.slice(0, position.column - 1);
+          const refMatch = before.match(/(?:var\.|local\.|module\.)([A-Za-z0-9_-]+)$/);
+          const awsMatch = before.match(/\b(aws_[A-Za-z0-9_]+)\b/);
+          const key = refMatch ? before.slice(before.lastIndexOf(refMatch[0])) : (awsMatch?.[1] || word.word);
+          const documentation = getStaticHoverDocumentation(key);
+          if (!documentation) return null;
+          return {
+            range: new monaco.Range(
+              position.lineNumber,
+              word.startColumn,
+              position.lineNumber,
+              word.endColumn,
+            ),
+            contents: [{ value: documentation }],
+          };
+        }
         try {
           const docUri = model.uri.toString();
           const result = await sendLspRequest('textDocument/hover', {
@@ -916,7 +991,40 @@ export default function Studio() {
     // 4. Go to Definition (F12)
     monaco.languages.registerDefinitionProvider(LANG, {
       provideDefinition: async (model, position) => {
-        if (!lspRef.current.open) return null;
+        if (!lspRef.current.open) {
+          const word = model.getWordAtPosition(position);
+          if (!word) return null;
+          const line = model.getLineContent(position.lineNumber);
+          const prefix = line.slice(0, position.column - 1);
+          const full = (prefix.match(/(?:var\.|local\.|module\.|data\.|aws_[A-Za-z0-9_]+\.)[A-Za-z0-9_-]+$/)?.[0])
+            || word.word;
+          const patterns = [];
+          if (full.startsWith('var.')) patterns.push(new RegExp(`variable\\s+"${full.slice(4)}"`));
+          if (full.startsWith('module.')) patterns.push(new RegExp(`module\\s+"${full.slice(7)}"`));
+          if (full.startsWith('data.')) {
+            const parts = full.slice(5).split('.');
+            if (parts.length >= 2) patterns.push(new RegExp(`data\\s+"${parts[0]}"\\s+"${parts[1]}"`));
+          }
+          const awsRef = full.match(/^aws_[A-Za-z0-9_]+\.[A-Za-z0-9_-]+/);
+          if (awsRef) {
+            const parts = awsRef[0].split('.');
+            patterns.push(new RegExp(`resource\\s+"${parts[0]}"\\s+"${parts[1]}"`));
+          }
+          for (const targetModel of Object.values(modelsRef.current)) {
+            for (const pattern of patterns) {
+              const match = pattern.exec(targetModel.getValue());
+              if (match) {
+                const index = match.index;
+                const pos = targetModel.getPositionAt(index);
+                return [{
+                  uri: targetModel.uri,
+                  range: new monaco.Range(pos.lineNumber, pos.column, pos.lineNumber, pos.column + full.length),
+                }];
+              }
+            }
+          }
+          return null;
+        }
         try {
           const docUri = model.uri.toString();
           const currentFn = docUri.replace('file:///terraform/', '');
@@ -1114,9 +1222,68 @@ export default function Studio() {
       },
     });
 
+    // 10. Document formatting via terraform fmt. It remains available
+    // independently of terraform-ls and returns Monaco edit operations.
+    monaco.languages.registerDocumentFormattingEditProvider(LANG, {
+      provideDocumentFormattingEdits: async (model) => {
+        try {
+          const content = model.getValue();
+          if (!content.trim()) return [];
+          const res = await terraformAPI.fmt(sanitizeHcl(content), runnerModeRef.current);
+          const formatted = res?.data?.formatted;
+          if (!formatted || formatted === content) return [];
+          return [{
+            range: model.getFullModelRange(),
+            text: sanitizeHcl(formatted),
+          }];
+        } catch (_) {
+          return [];
+        }
+      },
+    });
+
+    // 11. Static quick-fixes for common Terraform spelling mistakes.
+    monaco.languages.registerCodeActionProvider(LANG, {
+      provideCodeActions: (model, range) => {
+        const line = model.getLineContent(range.startLineNumber);
+        const corrections = [
+          ['resouce', 'resource'],
+          ['provder', 'provider'],
+          ['variale', 'variable'],
+          ['outpout', 'output'],
+          ['moduel', 'module'],
+        ];
+        const actions = [];
+        corrections.forEach(([typo, correction]) => {
+          const column = line.indexOf(typo);
+          if (column === -1) return;
+          actions.push({
+            title: `Replace "${typo}" with "${correction}"`,
+            kind: 'quickfix',
+            diagnostics: [],
+            edit: {
+              edits: [{
+                resource: model.uri,
+                textEdit: {
+                  range: new monaco.Range(
+                    range.startLineNumber,
+                    column + 1,
+                    range.startLineNumber,
+                    column + 1 + typo.length,
+                  ),
+                  text: correction,
+                },
+              }],
+            },
+          });
+        });
+        return { actions, dispose: () => {} };
+      },
+    });
+
     // Keyboard shortcuts
-    editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyS, () => handleFmt());
-    editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.Enter, () => handleValidate());
+    editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyS, () => handleFmtRef.current());
+    editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.Enter, () => handleValidateRef.current());
     editor.addCommand(
       monaco.KeyMod.CtrlCmd | monaco.KeyMod.Shift | monaco.KeyCode.KeyP,
       () => setShowPalette(true),
@@ -1136,6 +1303,12 @@ export default function Studio() {
       if (lspRef.current.retryTimer) {
         clearTimeout(lspRef.current.retryTimer);
       }
+      if (lspRef.current.initTimer) {
+        clearTimeout(lspRef.current.initTimer);
+      }
+      if (lspRef.current.heartbeatTimer) {
+        clearInterval(lspRef.current.heartbeatTimer);
+      }
       if (lspRef.current.ws) {
         lspRef.current.ws.close();
         lspRef.current.ws = null;
@@ -1143,11 +1316,34 @@ export default function Studio() {
       lspRef.current.open = false;
       lspRef.current.pending.clear();
     };
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activeFile]);
+  }, []);
 
   // Keep connectLspRef current
   connectLspRef.current = connectLsp;
+
+  // Browser/network recovery: reconnect immediately when the tab becomes
+  // visible again or the network comes back instead of waiting for the next
+  // retry timer. This avoids stale "Offline" status after sleep/resume.
+  useEffect(() => {
+    const reconnect = () => {
+      const ws = lspRef.current.ws;
+      if (!ws || ws.readyState > 1) {
+        if (lspRef.current.retryTimer) clearTimeout(lspRef.current.retryTimer);
+        lspRef.current.retryTimer = null;
+        setLspStatus('pending');
+        connectLspRef.current?.();
+      }
+    };
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') reconnect();
+    };
+    window.addEventListener('online', reconnect);
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      window.removeEventListener('online', reconnect);
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
+  }, []);
 
   // ════════════════════════════════════════════════════════════════════════
   // File switching
@@ -1285,6 +1481,13 @@ export default function Studio() {
     }
   }, [activeContent, activeFile, addTermLine, runnerMode]);
 
+  useEffect(() => {
+    handleValidateRef.current = handleValidate;
+  }, [handleValidate]);
+  useEffect(() => {
+    handleFmtRef.current = handleFmt;
+  }, [handleFmt]);
+
   // Ask the AI to write/update code for the active file based on a plain-
   // English instruction. Result is held as a preview (aiResult) — nothing
   // touches the editor until the user clicks "Apply".
@@ -1304,6 +1507,11 @@ export default function Studio() {
         updated_code: res.data.updated_code,
         summary: res.data.summary,
         forFile: activeFile,
+        files: Array.isArray(res.data.files) ? res.data.files : [{
+          filename: activeFile,
+          updated_code: res.data.updated_code,
+          summary: res.data.summary,
+        }],
       });
       addTermLine(`✨ AI proposed changes to ${activeFile}`);
     } catch (e) {
@@ -1318,16 +1526,30 @@ export default function Studio() {
   // undo history and the editor view both stay correct.
   const handleApplyAi = useCallback(() => {
     if (!aiResult) return;
-    const { updated_code, forFile } = aiResult;
-    setFiles(prev => ({ ...prev, [forFile]: updated_code }));
-    const model = modelsRef.current[forFile];
-    if (model) {
-      model.pushEditOperations(
-        [], [{ range: model.getFullModelRange(), text: updated_code }], () => null,
-      );
-    }
-    setStatus({ type: 'ok', message: `✓ Applied AI changes to ${forFile}` });
-    addTermLine(`✓ Applied AI changes to ${forFile}`);
+    const changedFiles = Array.isArray(aiResult.files) && aiResult.files.length
+      ? aiResult.files
+      : [{ filename: aiResult.forFile, updated_code: aiResult.updated_code }];
+    setFiles(prev => {
+      const next = { ...prev };
+      changedFiles.forEach(f => {
+        if (typeof f.filename === 'string' && typeof f.updated_code === 'string') {
+          next[f.filename] = f.updated_code;
+        }
+      });
+      return next;
+    });
+    changedFiles.forEach(f => {
+      if (typeof f.filename !== 'string' || typeof f.updated_code !== 'string') return;
+      const model = modelsRef.current[f.filename];
+      if (model) {
+        model.pushEditOperations(
+          [], [{ range: model.getFullModelRange(), text: f.updated_code }], () => null,
+        );
+      }
+    });
+    const names = changedFiles.map(f => f.filename).filter(Boolean).join(', ');
+    setStatus({ type: 'ok', message: `✓ Applied AI changes to ${names}` });
+    addTermLine(`✓ Applied AI changes to ${names}`);
     setAiResult(null);
     setAiInstruction('');
   }, [aiResult, addTermLine]);
@@ -1417,12 +1639,8 @@ export default function Studio() {
     { label: 'View: Toggle Output',           icon: '📜', action: () => setBottomPanel(p => p === 'output' ? null : 'output') },
     { label: 'File: New .tf File',            icon: '＋', action: () => addNewFile() },
     { label: 'Go to Dashboard',              icon: '←',  action: () => nav('/dashboard') },
-    { label: 'LSP: Reconnect',               icon: '↺',  action: () => {
-      if (lspRef.current.retryTimer) clearTimeout(lspRef.current.retryTimer);
-      lspRef.current.retryCount = 0; lspRef.current.retryDelay = 2000;
-      setLspStatus('pending'); connectLsp();
-    }},
-  ], [handleValidate, handleFmt, handleRunCommand, addNewFile, nav, connectLsp]);
+    { label: 'LSP: Reconnect',               icon: '↺',  action: () => reconnectLsp() },
+  ], [handleValidate, handleFmt, handleRunCommand, addNewFile, nav, reconnectLsp]);
 
   const filteredCommands = useMemo(() =>
     PALETTE_COMMANDS.filter(c =>
@@ -1444,8 +1662,23 @@ export default function Studio() {
   }, []);
 
   // ── Problem counts ────────────────────────────────────────────────────
-  const totalErrors   = Object.values(problems).flat().filter(p => p.severity === 'error').length;
-  const totalWarnings = Object.values(problems).flat().filter(p => p.severity === 'warning').length;
+  const allProblems = useMemo(() => {
+    const combined = {};
+    const filenames = new Set([...Object.keys(problems), ...Object.keys(localProblems)]);
+    filenames.forEach(filename => {
+      const entries = [...(problems[filename] || []), ...(localProblems[filename] || [])];
+      const seen = new Set();
+      combined[filename] = entries.filter(p => {
+        const key = `${p.severity}|${p.line}|${p.col}|${p.message}`;
+        if (seen.has(key)) return false;
+        seen.add(key);
+        return true;
+      });
+    });
+    return combined;
+  }, [problems, localProblems]);
+  const totalErrors   = Object.values(allProblems).flat().filter(p => p.severity === 'error').length;
+  const totalWarnings = Object.values(allProblems).flat().filter(p => p.severity === 'warning').length;
 
   // ── Colors ────────────────────────────────────────────────────────────
   const C = {
@@ -1681,9 +1914,9 @@ export default function Studio() {
                     >
                       <span style={{ color: '#e2c08d', fontSize: 11 }}>𝑓</span>
                       <span style={{ flex: 1, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{fn}</span>
-                      {(problems[fn]?.filter(p => p.severity === 'error').length || 0) > 0 && (
+                      {((allProblems[fn]?.filter(p => p.severity === 'error').length) || 0) > 0 && (
                         <span style={{ color: C.red, fontSize: 11, fontWeight: 700 }}>
-                          {problems[fn].filter(p => p.severity === 'error').length}
+                          {allProblems[fn].filter(p => p.severity === 'error').length}
                         </span>
                       )}
                     </div>
@@ -1811,6 +2044,30 @@ export default function Studio() {
                     }}
                   />
 
+                  <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                    {[
+                      ['Generate infrastructure', 'Generate the requested Terraform infrastructure across the workspace.'],
+                      ['Review workspace', 'Review all Terraform files for security, correctness, and best-practice issues.'],
+                      ['Resolve validation error', 'Analyze the current validation or terminal error and propose a safe fix.'],
+                    ].map(([label, instruction]) => (
+                      <button
+                        key={label}
+                        onClick={() => setAiInstruction(instruction)}
+                        style={{
+                          padding: '5px 8px',
+                          borderRadius: 6,
+                          border: `1px solid ${C.border}`,
+                          background: '#252526',
+                          color: C.textDim,
+                          fontSize: 10,
+                          cursor: 'pointer',
+                        }}
+                      >
+                        {label}
+                      </button>
+                    ))}
+                  </div>
+
                   <button
                     onClick={handleAiAssist}
                     disabled={aiLoading || !aiInstruction.trim()}
@@ -1837,6 +2094,11 @@ export default function Studio() {
                       <div style={{ background: 'rgba(124,58,237,0.15)', padding: '8px 10px', fontSize: 11, color: C.text, lineHeight: 1.5 }}>
                         <strong>Proposed changes to {aiResult.forFile}:</strong>
                         <div style={{ color: C.textDim, marginTop: 4 }}>{aiResult.summary}</div>
+                        {Array.isArray(aiResult.files) && aiResult.files.length > 1 && (
+                          <div style={{ color: C.accentG, marginTop: 6 }}>
+                            Workspace files: {aiResult.files.map(f => f.filename).join(', ')}
+                          </div>
+                        )}
                       </div>
                       <pre style={{
                         margin: 0, maxHeight: 260, overflow: 'auto', padding: '10px 12px',
@@ -1874,7 +2136,7 @@ export default function Studio() {
           <div style={{ height: 35, background: C.tab, display: 'flex', alignItems: 'flex-end', flexShrink: 0, borderBottom: `1px solid ${C.border}`, overflowX: 'auto' }}>
             {Object.keys(files).map(fn => {
               const isActive = fn === activeFile;
-              const errCount = (problems[fn] || []).filter(p => p.severity === 'error').length;
+              const errCount = (allProblems[fn] || []).filter(p => p.severity === 'error').length;
               return (
                 <div
                   key={fn}
@@ -1909,11 +2171,7 @@ export default function Studio() {
             </span>
             {lspStatus.includes('offline') && (
               <button
-                onClick={() => {
-                  if (lspRef.current.retryTimer) clearTimeout(lspRef.current.retryTimer);
-                  lspRef.current.retryCount = 0; lspRef.current.retryDelay = 2000;
-                  setLspStatus('pending'); connectLsp();
-                }}
+                onClick={reconnectLsp}
                 style={{ background: 'transparent', border: `1px solid ${C.border}`, color: C.accentG, cursor: 'pointer', padding: '1px 6px', borderRadius: 3, fontSize: 10 }}
               >↺ Reconnect</button>
             )}
@@ -1943,7 +2201,7 @@ export default function Studio() {
                 bracketPairColorization: { enabled: true },
                 guides: { bracketPairs: true, indentation: true },
                 formatOnType: false,
-                formatOnPaste: false,
+                formatOnPaste: true,
                 inlineSuggest: { enabled: false },
                 // BUG-2 fix: quickSuggestions: false silently disabled trigger-character
                 // completions (.  {  "  =  etc) so LSP suggestions never appeared on keystrokes.
@@ -2014,11 +2272,11 @@ export default function Studio() {
               {/* Panel content */}
               <div ref={termRef} style={{ flex: 1, overflowY: 'auto', padding: '6px 12px', fontSize: 12, fontFamily: '"JetBrains Mono", monospace', lineHeight: 1.6 }}>
                 {bottomPanel === 'problems' && (
-                  Object.entries(problems).length === 0 ||
-                  Object.values(problems).flat().length === 0 ? (
+                  Object.entries(allProblems).length === 0 ||
+                  Object.values(allProblems).flat().length === 0 ? (
                     <div style={{ color: C.textDim, padding: '8px 0' }}>No problems detected. ✓</div>
                   ) : (
-                    Object.entries(problems).flatMap(([fn, probs]) =>
+                    Object.entries(allProblems).flatMap(([fn, probs]) =>
                       probs.map((p, i) => (
                         <div
                           key={`${fn}-${i}`}

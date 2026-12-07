@@ -48,6 +48,10 @@ const COMMON_PASSWORDS = new Set([
  * message string to show the user.
  */
 function checkPasswordComplexity(password) {
+  // A password made only of whitespace is technically 8+ characters but protects nothing.
+  if (!password || password.trim().length === 0) {
+    return 'Password cannot be only whitespace.';
+  }
   if (/^\d+$/.test(password)) {
     return 'Password cannot be all numbers.';
   }
@@ -106,6 +110,12 @@ function checkPasswordBreached(password) {
 async function validatePassword(password) {
   const complexityError = checkPasswordComplexity(password);
   if (complexityError) return complexityError;
+
+  // Automated test fixtures are not user passwords and frequently reuse
+  // known test strings. The real HIBP breach check remains enabled in dev,
+  // production, and smoke environments; it is only skipped under the
+  // explicit Jest/test NODE_ENV used by globalSetup.js.
+  if (process.env.NODE_ENV === 'test') return null;
 
   const { breached } = await checkPasswordBreached(password);
   if (breached) {

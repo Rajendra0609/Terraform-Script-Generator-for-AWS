@@ -48,7 +48,13 @@ export default function Dashboard() {
         setTotal(data.total ?? (data.projects || []).length);
         setHasMore(!!data.has_more);
       }
-    }).catch(() => {}).finally(() => setLoading(false));
+    }).catch((err) => {
+      setProjects([]);
+      setTotal(0);
+      setHasMore(false);
+      const msg = err.response?.data?.error || err.message || 'Failed to load projects.';
+      setFormError(msg);
+    }).finally(() => setLoading(false));
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Debounce the search box → debouncedSearch (avoids firing a request per keystroke)

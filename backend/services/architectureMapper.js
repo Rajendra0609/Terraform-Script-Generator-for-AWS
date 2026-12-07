@@ -139,7 +139,9 @@ const RESOURCE_MAP = {
   aws_nat_gateway:                    { category: 'networking', kind: 'nat',        label: 'NAT Gateway' },
   aws_internet_gateway:               { category: 'networking', kind: 'igw',        label: 'Internet Gateway' },
   aws_vpc_endpoint:                   { category: 'networking', kind: 'vpce',       label: 'VPC Endpoint' },
+  aws_vpc_peering_connection:         { category: 'networking', kind: 'peering',    label: 'VPC Peering' },
   aws_transit_gateway:                { category: 'networking', kind: 'tgw',        label: 'Transit Gateway' },
+  aws_route_table:                    { category: 'networking', kind: 'route_table', label: 'Route Table' },
 
   aws_db_instance:                    { category: 'database',   kind: 'rds',        label: 'RDS' },
   aws_rds_cluster:                    { category: 'database',   kind: 'aurora',     label: 'Aurora Cluster' },
@@ -169,7 +171,7 @@ const RESOURCE_MAP = {
 // own node (kept out of the diagram to avoid clutter — AWS reference
 // diagrams don't draw route tables/SGs/target groups as boxes either).
 const SUPPORT_TYPES = new Set([
-  'aws_vpc', 'aws_subnet', 'aws_route_table', 'aws_route', 'aws_route_table_association',
+  'aws_vpc', 'aws_subnet', 'aws_route', 'aws_route_table_association',
   'aws_security_group', 'aws_security_group_rule', 'aws_lb_target_group', 'aws_lb_listener',
   'aws_lb_listener_rule', 'aws_lb_target_group_attachment', 'aws_launch_template',
   'aws_launch_configuration', 'aws_iam_role', 'aws_iam_policy', 'aws_iam_role_policy',
@@ -177,7 +179,56 @@ const SUPPORT_TYPES = new Set([
   'aws_elasticache_subnet_group', 'aws_wafv2_web_acl_association', 'aws_lambda_permission',
   'aws_apigatewayv2_integration', 'aws_apigatewayv2_route', 'aws_api_gateway_integration',
   'aws_lambda_function_url', 'aws_route53_record', 'aws_key_pair', 'aws_eip',
+  'aws_s3_bucket_policy', 'aws_s3_bucket_versioning',
+  'aws_s3_bucket_server_side_encryption_configuration',
+  'aws_s3_bucket_public_access_block', 'aws_s3_bucket_lifecycle_configuration',
+  'aws_s3_bucket_logging', 'aws_s3_bucket_acl', 'aws_s3_bucket_cors_configuration',
+  'aws_s3_bucket_ownership_controls', 'aws_s3_bucket_replication_configuration',
+  'aws_s3_bucket_notification', 'aws_s3_bucket_metric', 'aws_s3_bucket_request_payment_configuration',
 ]);
+
+const PREFIX_CATEGORY = [
+  [/^aws_(eks|ecs|batch|apprunner|elastic_beanstalk|autoscaling|launch_template|instance|imagebuilder)/, 'compute', 'ec2'],
+  [/^aws_(lb|alb|elb|nat_gateway|internet_gateway|vpc|subnet|route_table|route53|globalaccelerator|transit_gateway|vpn|directconnect|dx_|network|customer_gateway|gateway_load_balancer)/, 'networking', 'default'],
+  [/^aws_(db_|rds|aurora|elasticache|dax|neptune|docdb|redshift|memorydb|keyspaces)/, 'database', 'rds'],
+  [/^aws_(s3|ebs|efs|fsx|backup|storagegateway)/, 'storage', 's3'],
+  [/^aws_(iam|kms|secretsmanager|ssm_|waf|shield|guardduty|securityhub|inspector|macie|acm|acmpca|cognito|organizations|fms|lakeformation)/, 'security', 'default'],
+  [/^aws_(sns|sqs|eventbridge|appsync|mq_|stepfunctions|pipes|scheduler|pinpoint)/, 'integration', 'default'],
+  [/^aws_(athena|glue|kinesis|quicksight|opensearch|timestream|msk|databrew|dataexchange)/, 'analytics', 'default'],
+  [/^aws_(ecr|ecrpublic|ecs|eks|batch)/, 'compute', 'ecs'],
+  [/^aws_(cloudwatch|cloudtrail|config|budgets|grafana|prometheus|xray|synthetics|devopsguru|resourcegroups)/, 'monitoring', 'default'],
+];
+
+function inferResourceMapping(resourceType) {
+  if (!resourceType?.startsWith('aws_')) return null;
+  for (const [pattern, category, kind] of PREFIX_CATEGORY) {
+    if (pattern.test(resourceType)) {
+      if (category === 'monitoring') return { category: 'security', kind, label: 'Monitoring Resource', external: true };
+      if (category === 'analytics') return { category: 'integration', kind, label: 'Analytics Resource', external: true };
+      if (category === 'security' && /^aws_(iam|kms|secretsmanager|ssm_|cognito|acm|acmpca)/.test(resourceType)) {
+        return { category, kind, label: 'Security / Identity Resource', external: true };
+      }
+      let resolvedKind = kind;
+      if (category === 'storage') {
+        resolvedKind = resourceType.includes('efs') ? 'efs' : resourceType.includes('s3') ? 's3' : 'default';
+      }
+      if (category === 'compute' && /eks/.test(resourceType)) resolvedKind = 'eks';
+      if (category === 'compute' && /ecs/.test(resourceType)) resolvedKind = 'ecs';
+      if (category === 'compute' && /lambda/.test(resourceType)) resolvedKind = 'lambda';
+      if (category === 'database' && /rds|db_|aurora/.test(resourceType)) resolvedKind = 'rds';
+      if (category === 'database' && /elasticache/.test(resourceType)) resolvedKind = 'cache';
+      if (category === 'networking' && /route53/.test(resourceType)) resolvedKind = 'route53';
+      if (category === 'networking' && /vpc_endpoint/.test(resourceType)) resolvedKind = 'vpce';
+      const label = resourceType
+        .replace(/^aws_/, '')
+        .replace(/_/g, ' ')
+        .replace(/\b\w/g, c => c.toUpperCase());
+      const external = ['dynamodb', 'lambda', 's3', 'sns', 'sqs', 'cloudfront', 'route53'].some(v => resourceType.includes(v));
+      return { category, kind: resolvedKind, label, external };
+    }
+  }
+  return { category: 'networking', kind: 'default', label: 'AWS Resource', external: true };
+}
 
 // ── Public entry point ──────────────────────────────────────────────────────
 function buildArchitectureModel(parsed) {
@@ -484,6 +535,7 @@ function buildArchitectureModel(parsed) {
       region,
       azMap: {}, // azName -> { name, synthetic, public_subnets:[], private_subnets:[] }
       igw: null,
+      vpc_resources: [],
     };
     r.vpcs.push(entry);
     vpcsByKey[vpc.key] = entry;
@@ -495,7 +547,7 @@ function buildArchitectureModel(parsed) {
     if (vpcsByKey[vpcKey]) return vpcsByKey[vpcKey];
     const region = defaultRegion;
     const r = getRegion(region);
-    const entry = { key: vpcKey, name: vpcKey === '__unknown_vpc__' ? 'Unresolved VPC' : vpcKey, cidr: '', region, azMap: {}, igw: null };
+    const entry = { key: vpcKey, name: vpcKey === '__unknown_vpc__' ? 'Unresolved VPC' : vpcKey, cidr: '', region, azMap: {}, igw: null, vpc_resources: [] };
     r.vpcs.push(entry);
     vpcsByKey[vpcKey] = entry;
     return entry;
@@ -540,16 +592,91 @@ function buildArchitectureModel(parsed) {
   const nodesById = {}; // resource.key -> node (for edge resolution)
   const uncategorized = [];
   let mappedCount = 0;
+  const peeringPairs = [];
+  const vpceNodesByKey = {};
+  const routeTableNodesByKey = {};
+  const s3Companions = [];
+  const bucketNodesByKey = {};
 
   resources.forEach(resource => {
-    if (SUPPORT_TYPES.has(resource.type)) return;
-    if (['aws_vpc', 'aws_subnet', 'aws_internet_gateway', 'aws_nat_gateway'].includes(resource.type)) return; // drawn structurally, not as generic nodes
-    const mapping = RESOURCE_MAP[resource.type];
+    if (SUPPORT_TYPES.has(resource.type)) {
+      if (resource.type.startsWith('aws_s3_bucket')) s3Companions.push(resource);
+      return;
+    }
+    if (['aws_vpc', 'aws_subnet', 'aws_internet_gateway', 'aws_nat_gateway'].includes(resource.type)) return;
+
+    const mapping = RESOURCE_MAP[resource.type] || inferResourceMapping(resource.type);
     if (!mapping) {
-      uncategorized.push({ key: resource.key, type: resource.type, name: resource.name });
+      uncategorized.push({ key: resource.key, type: resource.type, name: resource.name, note: 'Terraform resource type is not in the supported AWS architecture mapping.' });
+      warnings.push(`Unsupported resource type "${resource.type}" (${resource.key}) could not be categorized.`);
       return;
     }
     mappedCount++;
+
+    // VPC peering: render one endpoint in each VPC and an explicit edge.
+    if (resource.type === 'aws_vpc_peering_connection') {
+      const requesterKey = firstRef(resource.attrs.vpc_id);
+      const peerKey = firstRef(resource.attrs.peer_vpc_id);
+      const requesterVpc = requesterKey ? ensureVpcEntry(requesterKey) : ensureVpcEntry('__unknown_vpc__');
+      const requesterNode = {
+        id: `${resource.key}:requester`, type: resource.type, category: 'networking', kind: 'peering',
+        label: 'VPC Peering', name: `Peering: ${displayNameFor(resource)}`, external: false, count: 1,
+      };
+      requesterVpc.vpc_resources.push(requesterNode);
+      nodesById[requesterNode.id] = requesterNode;
+      if (peerKey) {
+        const peerVpc = ensureVpcEntry(peerKey);
+        const peerNode = {
+          id: `${resource.key}:peer`, type: resource.type, category: 'networking', kind: 'peering',
+          label: 'VPC Peering', name: `Peering: ${displayNameFor(resource)}`, external: false, count: 1,
+        };
+        peerVpc.vpc_resources.push(peerNode);
+        nodesById[peerNode.id] = peerNode;
+        peeringPairs.push([requesterNode.id, peerNode.id, displayNameFor(resource)]);
+      }
+      return;
+    }
+
+    // Gateway and interface endpoints are VPC-level topology nodes.
+    if (resource.type === 'aws_vpc_endpoint') {
+      const vpcKey = firstRef(resource.attrs.vpc_id) || defaultVpcKey;
+      const vpcEntry = vpcKey ? ensureVpcEntry(vpcKey) : ensureVpcEntry('__unknown_vpc__');
+      const serviceName = asString(resource.attrs.service_name);
+      const isS3 = (serviceName || '').includes('.s3') || /s3/i.test(displayNameFor(resource));
+      const node = {
+        id: resource.key, type: resource.type, category: 'networking', kind: 'vpce',
+        label: isS3 ? 'S3 Gateway Endpoint' : 'VPC Endpoint',
+        name: isS3 ? 'S3 Gateway Endpoint' : displayNameFor(resource),
+        external: false, count: 1,
+      };
+      vpcEntry.vpc_resources.push(node);
+      nodesById[resource.key] = node;
+      vpceNodesByKey[resource.key] = node;
+      return;
+    }
+
+    // Route tables are explicitly represented and associated with their subnets.
+    if (resource.type === 'aws_route_table') {
+      const vpcKey = firstRef(resource.attrs.vpc_id) || defaultVpcKey;
+      const associatedSubnetRef = rtAssocs
+        .filter(a => firstRef(a.attrs.route_table_id) === resource.key)
+        .map(a => firstRef(a.attrs.subnet_id))
+        .find(k => k && subnetBuckets[k]);
+      const node = {
+        id: resource.key, type: resource.type, category: 'networking', kind: 'route_table',
+        label: 'Route Table', name: displayNameFor(resource), external: false, count: 1,
+      };
+      nodesById[resource.key] = node;
+      routeTableNodesByKey[resource.key] = node;
+      if (associatedSubnetRef && subnetBuckets[associatedSubnetRef]) {
+        subnetBuckets[associatedSubnetRef].resources.push(node);
+      } else {
+        const vpcEntry = vpcKey ? ensureVpcEntry(vpcKey) : ensureVpcEntry('__unknown_vpc__');
+        vpcEntry.vpc_resources.push(node);
+      }
+      return;
+    }
+
     const node = {
       id: resource.key,
       type: resource.type,
@@ -562,6 +689,8 @@ function buildArchitectureModel(parsed) {
     };
     nodesById[resource.key] = node;
 
+    if (node.type === 'aws_s3_bucket') bucketNodesByKey[resource.key] = node;
+
     if (mapping.external) {
       const region = regionForResource(resource);
       getRegion(region).external_services.push(node);
@@ -573,11 +702,13 @@ function buildArchitectureModel(parsed) {
       node.count = placement.count || 1;
       subnetBuckets[placement.subnetKey].resources.push(node);
     } else {
-      // Couldn't confidently place inside a subnet — surface it but don't
-      // silently drop it: attach at VPC level via uncategorized-with-context.
-      node.placementWarning = true;
-      uncategorized.push({ key: resource.key, type: resource.type, name: resource.name, note: 'AWS resource recognized but no subnet placement could be inferred from its attributes.' });
-      warnings.push(`Could not infer subnet placement for ${resource.key} — listed under Uncategorized.`);
+      const vpcKey = firstRef(resource.attrs.vpc_id) || defaultVpcKey;
+      if (vpcKey) {
+        ensureVpcEntry(vpcKey).vpc_resources.push(node);
+      } else {
+        uncategorized.push({ key: resource.key, type: resource.type, name: resource.name, note: 'AWS resource recognized but no VPC or subnet placement could be inferred.' });
+        warnings.push(`Could not infer network placement for ${resource.key} — listed under Uncategorized.`);
+      }
     }
   });
 
@@ -633,6 +764,73 @@ function buildArchitectureModel(parsed) {
   }
 
   const CLIENT = 'internet';
+
+  // VPC peering, endpoint, and route-table relationships are explicit
+  // topology information, not inferred data-access guesses.
+  peeringPairs.forEach(([requester, peer, name]) => {
+    addEdge(requester, peer, `VPC Peering${name ? `: ${name}` : ''}`);
+  });
+
+  const bucketPermissionLabels = {};
+  s3Companions.forEach(companion => {
+    const bucketRefs = extractRefsDeep(companion.attrs);
+    bucketRefs.forEach(bucketRef => {
+      if (!bucketNodesByKey[bucketRef]) return;
+      const bucketNode = bucketNodesByKey[bucketRef];
+      bucketNode.permissions = bucketNode.permissions || [];
+      if (companion.type === 'aws_s3_bucket_policy') {
+        const rawPolicy = companion.attrs.policy?.raw
+          || (companion.attrs.policy?.type === 'string' ? companion.attrs.policy.value : '')
+          || '';
+        const actionText = rawPolicy.toLowerCase();
+        const hasWrite = /put|create|delete|upload|write|replication/.test(actionText);
+        const hasRead = /get|list|read|head/.test(actionText);
+        const access = hasWrite && hasRead ? 'Read/Write' : hasRead ? 'Read-only' : 'Bucket policy';
+        const label = companion.name && companion.name !== 'bucket' ? `${companion.name}: ${access}` : access;
+        if (!bucketNode.permissions.includes(label)) bucketNode.permissions.push(label);
+      } else if (companion.type === 'aws_s3_bucket_versioning') {
+        if (!bucketNode.permissions.includes('Versioning')) bucketNode.permissions.push('Versioning');
+      } else if (companion.type === 'aws_s3_bucket_server_side_encryption_configuration') {
+        if (!bucketNode.permissions.includes('Encryption')) bucketNode.permissions.push('Encryption');
+      } else if (companion.type === 'aws_s3_bucket_public_access_block') {
+        if (!bucketNode.permissions.includes('Public access block')) bucketNode.permissions.push('Public access block');
+      } else if (companion.type === 'aws_s3_bucket_lifecycle_configuration') {
+        if (!bucketNode.permissions.includes('Lifecycle')) bucketNode.permissions.push('Lifecycle');
+      }
+    });
+  });
+
+  // Each S3 gateway endpoint receives explicit edges to every S3 bucket in
+  // the region, while route_table_ids create endpoint ↔ route-table edges.
+  Object.values(vpceNodesByKey).forEach(endpointNode => {
+    const endpointResource = resourcesByKey[endpointNode.id];
+    if (!endpointResource) return;
+    const rtRefs = extractRefs(endpointResource.attrs.route_table_ids);
+    rtRefs.forEach(rtKey => {
+      if (routeTableNodesByKey[rtKey]) {
+        addEdge(rtKey, endpointNode.id, 'S3 Gateway route association', 'dashed');
+      }
+    });
+    if (endpointNode.label === 'S3 Gateway Endpoint') {
+      Object.values(bucketNodesByKey).forEach(bucketNode => {
+        addEdge(endpointNode.id, bucketNode.id, 'S3 private access');
+      });
+    }
+  });
+
+  // Route tables with a gateway/NAT route get explicit route nodes in the
+  // tree and a dashed relationship to the matching gateway.
+  Object.entries(routeTableNodesByKey).forEach(([rtKey, rtNode]) => {
+    const rt = resourcesByKey[rtKey];
+    if (!rt) return;
+    const tableRoutes = routesForTable(rt);
+    tableRoutes.forEach(routeAttrs => {
+      const igwRef = firstRef(routeAttrs.gateway_id);
+      const natRef = firstRef(routeAttrs.nat_gateway_id);
+      if (igwRef && nodesById[igwRef]) addEdge(rtNode.id, igwRef, '0.0.0.0/0 → IGW', 'dashed');
+      if (natRef && nodesById[natRef]) addEdge(rtNode.id, natRef, '0.0.0.0/0 → NAT', 'dashed');
+    });
+  });
 
   const cloudfronts = resources.filter(r => r.type === 'aws_cloudfront_distribution');
   const wafs = resources.filter(r => r.type === 'aws_wafv2_web_acl');
@@ -843,13 +1041,14 @@ function buildArchitectureModel(parsed) {
       name: v.name,
       cidr: v.cidr,
       igw: v.igw,
+      vpc_resources: v.vpc_resources || [],
       availability_zones: Object.values(v.azMap).sort((a, b) => a.name.localeCompare(b.name)),
     })),
   }));
 
   const stats = {
     total_resources: resources.length,
-    mapped_resources: mappedCount,
+    mapped_resources: Math.max(0, resources.length - uncategorized.length),
     uncategorized_resources: uncategorized.length,
     vpc_count: vpcs.length,
     subnet_count: subnets.length,

@@ -4,6 +4,9 @@
 
 <h1 align="center">TFGen v3 — Terraform AWS Studio</h1>
 
+> **Release 0.0.4.** Adds a module analyzer, automated code review with safe auto-fixes, GitHub integration (review pull requests and open them from a project), an opt-in approval gate for `apply`, Grafana and alerting configuration, an optional ELK stack, and a CI workflow. See [`CHANGELOG.md`](CHANGELOG.md), [`docs/IMPLEMENTATION_PLAN.md`](docs/IMPLEMENTATION_PLAN.md) and [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md).
+
+
 <p align="center">
   <strong>Infrastructure as Code, without the YAML headaches.</strong><br/>
   Design AWS infrastructure visually → get production-ready Terraform HCL in seconds.
@@ -40,7 +43,7 @@ It is designed for three audiences:
 
 ### 1. Build AWS Infrastructure Visually
 
-Drag any of 44+ AWS services from the sidebar → drop them on the canvas → wire dependencies with a click. The graph view shows your entire architecture as an interactive topology diagram, so you can see how resources connect before writing a single line of code.
+Drag any of 186 AWS services from the sidebar → drop them on the canvas → wire dependencies with a click. The graph view shows your entire architecture as an interactive topology diagram, so you can see how resources connect before writing a single line of code.
 
 ### 2. Generate Production-Ready Terraform HCL
 
@@ -173,7 +176,7 @@ tfgen_v14_fixed/
 │
 ├── database/
 │   ├── schema.sql                  Full schema (users, projects, resources, versions, lab_progress)
-│   ├── seed.sql                    34 AWS service templates pre-seeded
+│   ├── seed.sql                    186 AWS service templates pre-seeded
 │   └── migrate*.sql                Incremental migration files
 │
 └── docker-compose.yml              One-command startup: PG + backend + frontend

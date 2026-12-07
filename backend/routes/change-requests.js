@@ -198,6 +198,12 @@ router.post('/', requireRole('user'), audit('change_request.create'), async (req
   if (!UUID_RE.test(project_id) || !UUID_RE.test(version_id)) {
     return res.status(400).json({ error: 'Invalid project_id or version_id format' });
   }
+  if (typeof title === 'string' && title.length > 255) {
+    return res.status(400).json({ error: 'Title must be at most 255 characters' });
+  }
+  if (typeof description === 'string' && description.length > 10_000) {
+    return res.status(400).json({ error: 'Description must be at most 10,000 characters' });
+  }
 
   // Verify project access
   req.params.id = project_id;
@@ -258,19 +264,24 @@ router.post('/', requireRole('user'), audit('change_request.create'), async (req
 });
 
 // ─── POST /api/change-requests/:id/approve ────────────────────────────────────
-router.post('/:id/approve', requireRole('deployer'), audit('change_request.approve'), async (req, res) => {
+router.post('/:id/approve', audit('change_request.approve'), async (req, res) => {
   if (!UUID_RE.test(req.params.id)) return res.status(400).json({ error: 'Invalid CR ID' });
+  const crId = req.params.id;
 
   try {
-    const cr = await loadCR(req.params.id);
+    const cr = await loadCR(crId);
     if (!cr) return res.status(404).json({ error: 'Change request not found' });
+
+    req.params.id = cr.project_id;
+    const project = await authoriseProject(req, res, ['deployer', 'admin']);
+    if (!project) return;
 
     if (cr.status !== 'open') {
       return res.status(409).json({ error: `Cannot approve a CR with status '${cr.status}'` });
     }
 
     // Approver cannot be the same as author (self-approval guard)
-    if (cr.author_id === req.user.id && req.user.role !== 'admin') {
+    if (cr.author_id === req.user.id) {
       return res.status(403).json({ error: 'You cannot approve your own change request' });
     }
 
@@ -279,7 +290,7 @@ router.post('/:id/approve', requireRole('deployer'), audit('change_request.appro
       SET status = 'approved', approved_by = $2, approved_at = NOW(), updated_at = NOW()
       WHERE id = $1 AND status = 'open'
       RETURNING *
-    `, [req.params.id, req.user.id]);
+    `, [crId, req.user.id]);
 
     if (!rows.length) return res.status(409).json({ error: 'CR already processed' });
 
@@ -287,7 +298,7 @@ router.post('/:id/approve', requireRole('deployer'), audit('change_request.appro
     await db.query(`
       INSERT INTO change_request_comments (change_request_id, author_id, body)
       VALUES ($1, $2, $3)
-    `, [req.params.id, req.user.id, req.body.comment || '✅ Approved — ready to apply.']);
+    `, [crId, req.user.id, req.body.comment || '✅ Approved — ready to apply.']);
 
     notifyProjectMembers(cr.project_id, {
       type: 'change_request.approved',
@@ -297,21 +308,25 @@ router.post('/:id/approve', requireRole('deployer'), audit('change_request.appro
       actor_id: req.user.id,
     }).catch(() => {});
 
-    res.json(await loadCR(req.params.id));
+    res.json(await loadCR(crId));
   } catch (e) {
     handleDbError(e, res, 'Failed to approve change request');
   }
 });
 
 // ─── POST /api/change-requests/:id/reject ─────────────────────────────────────
-router.post('/:id/reject', requireRole('deployer'), audit('change_request.reject'), async (req, res) => {
+router.post('/:id/reject', audit('change_request.reject'), async (req, res) => {
   if (!UUID_RE.test(req.params.id)) return res.status(400).json({ error: 'Invalid CR ID' });
+  const crId = req.params.id;
 
   const { reason } = req.body;
 
   try {
-    const cr = await loadCR(req.params.id);
+    const cr = await loadCR(crId);
     if (!cr) return res.status(404).json({ error: 'Change request not found' });
+    req.params.id = cr.project_id;
+    const project = await authoriseProject(req, res, ['deployer', 'admin']);
+    if (!project) return;
     if (cr.status !== 'open') {
       return res.status(409).json({ error: `Cannot reject a CR with status '${cr.status}'` });
     }
@@ -322,14 +337,14 @@ router.post('/:id/reject', requireRole('deployer'), audit('change_request.reject
           reject_reason = $3, updated_at = NOW()
       WHERE id = $1 AND status = 'open'
       RETURNING *
-    `, [req.params.id, req.user.id, reason || '']);
+    `, [crId, req.user.id, reason || '']);
 
     if (!rows.length) return res.status(409).json({ error: 'CR already processed' });
 
     await db.query(`
       INSERT INTO change_request_comments (change_request_id, author_id, body)
       VALUES ($1, $2, $3)
-    `, [req.params.id, req.user.id,
+    `, [crId, req.user.id,
         `❌ Rejected${reason ? `: ${reason}` : '.'}`]);
 
     notifyProjectMembers(cr.project_id, {
@@ -340,22 +355,29 @@ router.post('/:id/reject', requireRole('deployer'), audit('change_request.reject
       actor_id: req.user.id,
     }).catch(() => {});
 
-    res.json(await loadCR(req.params.id));
+    res.json(await loadCR(crId));
   } catch (e) {
     handleDbError(e, res, 'Failed to reject change request');
   }
 });
 
 // ─── POST /api/change-requests/:id/merge ──────────────────────────────────────
-router.post('/:id/merge', requireRole('deployer'), audit('change_request.merge'), async (req, res) => {
+router.post('/:id/merge', audit('change_request.merge'), async (req, res) => {
   if (!UUID_RE.test(req.params.id)) return res.status(400).json({ error: 'Invalid CR ID' });
+  const crId = req.params.id;
   try {
+    const cr = await loadCR(crId);
+    if (!cr) return res.status(404).json({ error: 'Change request not found' });
+    req.params.id = cr.project_id;
+    const project = await authoriseProject(req, res, ['deployer', 'admin']);
+    if (!project) return;
+
     const { rows } = await db.query(`
       UPDATE change_requests
       SET status = 'merged', merged_at = NOW(), updated_at = NOW()
       WHERE id = $1 AND status = 'approved'
       RETURNING *
-    `, [req.params.id]);
+    `, [crId]);
 
     if (!rows.length) {
       return res.status(409).json({ error: 'CR must be in "approved" status to merge' });
@@ -390,34 +412,46 @@ router.delete('/:id', audit('change_request.withdraw'), async (req, res) => {
 // ─── Comments ─────────────────────────────────────────────────────────────────
 router.get('/:id/comments', async (req, res) => {
   if (!UUID_RE.test(req.params.id)) return res.status(400).json({ error: 'Invalid CR ID' });
+  const crId = req.params.id;
   try {
+    const cr = await loadCR(crId);
+    if (!cr) return res.status(404).json({ error: 'Change request not found' });
+    req.params.id = cr.project_id;
+    const project = await authoriseProject(req, res);
+    if (!project) return;
+
     const { rows } = await db.query(`
       SELECT crc.*, u.email AS author_email
       FROM change_request_comments crc
       LEFT JOIN users u ON u.id = crc.author_id
       WHERE crc.change_request_id = $1
       ORDER BY crc.created_at ASC
-    `, [req.params.id]);
+    `, [crId]);
     res.json(rows);
   } catch (e) {
     handleDbError(e, res, 'Failed to fetch comments');
   }
 });
 
-router.post('/:id/comments', requireRole('user'), async (req, res) => {
+router.post('/:id/comments', async (req, res) => {
   if (!UUID_RE.test(req.params.id)) return res.status(400).json({ error: 'Invalid CR ID' });
+  const crId = req.params.id;
   const { body } = req.body;
   if (!body?.trim()) return res.status(400).json({ error: 'Comment body is required' });
+  if (body.length > 10_000) return res.status(400).json({ error: 'Comment must be at most 10,000 characters' });
 
   try {
-    const crExists = await db.query('SELECT id FROM change_requests WHERE id=$1', [req.params.id]);
-    if (!crExists.rows.length) return res.status(404).json({ error: 'Change request not found' });
+    const cr = await loadCR(crId);
+    if (!cr) return res.status(404).json({ error: 'Change request not found' });
+    req.params.id = cr.project_id;
+    const project = await authoriseProject(req, res);
+    if (!project) return;
 
     const { rows } = await db.query(`
       INSERT INTO change_request_comments (change_request_id, author_id, body)
       VALUES ($1, $2, $3)
       RETURNING *, (SELECT email FROM users WHERE id=$2) AS author_email
-    `, [req.params.id, req.user.id, body.trim()]);
+    `, [crId, req.user.id, body.trim()]);
 
     res.status(201).json(rows[0]);
   } catch (e) {

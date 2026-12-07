@@ -2,12 +2,15 @@
 const router = require('express').Router();
 const db = require('../db/connection');
 const { handleDbError } = require('../utils/errorHandler');
-const { v4: uuidv4 } = require('uuid');
+const { randomUUID: uuidv4 } = require('crypto'); // built-in; replaces ESM-only 'uuid' pkg
 const { stripHtml, detectSecrets } = require('../utils/sanitize');
 const { authMiddleware, requireRole, optionalAuth } = require('../middleware/auth');
 const { audit, attachAuditResponseHook } = require('../middleware/audit');
 const { DEFAULT_AWS_REGION } = require('../config/region');
 const { createNotification } = require('./notifications');
+
+const VALID_ENVIRONMENTS = new Set(['dev', 'test', 'stage', 'staging', 'prod']);
+const AWS_REGION_RE = /^[a-z]{2}(?:-[a-z]+)+-\d$/;
 
 router.use(attachAuditResponseHook);
 
@@ -30,9 +33,29 @@ const MIGRATE_COLS = [
 ];
 let _resourcesColumnsReady = false;
 
+// BUG-STARTUP-RACE fix: `to_regclass` is Postgres's standard way to test
+// whether a relation exists — unlike querying information_schema.columns
+// (which just silently returns zero rows for a table that doesn't exist
+// yet), this lets us tell "table not created yet" apart from "table exists
+// but query/permissions failed", so the two cases can be handled
+// differently: the former is an expected, quiet, retry-later condition on a
+// fresh database; the latter is a real problem worth an error log.
+async function tableExists(name) {
+  const { rows } = await db.query('SELECT to_regclass($1) AS reg', [name]);
+  return rows[0]?.reg !== null && rows[0]?.reg !== undefined;
+}
+
 async function ensureResourceColumns() {
   if (_resourcesColumnsReady) return;
   try {
+    if (!(await tableExists('resources'))) {
+      // Expected on a brand-new database between server.listen() firing and
+      // server.js's autoMigrate() finishing CREATE TABLE — server.js now
+      // awaits autoMigrate() before calling this explicitly, and the
+      // per-request call sites below retry too, so this is never fatal.
+      // Quiet by design: this is not an error, just "too early".
+      return;
+    }
     const existing = await db.query(
       `SELECT column_name FROM information_schema.columns
        WHERE table_name = 'resources'`
@@ -53,6 +76,10 @@ async function ensureResourceColumns() {
 }
 
 // Kick off the startup migration (fire-and-forget; errors are logged above).
+// BUG-STARTUP-RACE fix: server.js's autoMigrate() also explicitly awaits and
+// re-calls this once the base tables are guaranteed to exist, so this
+// module-load-time call succeeding or not is no longer the only path to
+// _resourcesColumnsReady becoming true.
 ensureResourceColumns();
 
 // ─── M-03 fix: same pattern as ensureResourceColumns(), applied to
@@ -82,6 +109,11 @@ let _versionColumnsReady = false;
 async function ensureVersionColumns() {
   if (_versionColumnsReady) return;
   try {
+    if (!(await tableExists('project_versions'))) {
+      // See the matching check in ensureResourceColumns() above — same
+      // "too early, not an error" condition on a fresh database.
+      return;
+    }
     const existing = await db.query(
       `SELECT column_name FROM information_schema.columns
        WHERE table_name = 'project_versions'`
@@ -100,6 +132,7 @@ async function ensureVersionColumns() {
 }
 
 // Kick off the startup migration (fire-and-forget; errors are logged above).
+// BUG-STARTUP-RACE fix: see the matching note above ensureResourceColumns().
 ensureVersionColumns();
 
 
@@ -138,14 +171,21 @@ router.get('/', authMiddleware, async (req, res) => {
     const params = [req.user.id];
 
     if (search?.trim()) {
-      params.push(`%${search.trim().toLowerCase()}%`);
+      const safeSearch = String(search).trim().slice(0, 200);
+      params.push(`%${safeSearch.toLowerCase()}%`);
       conditions.push(`(LOWER(p.name) LIKE $${params.length} OR LOWER(p.description) LIKE $${params.length})`);
     }
     if (env) {
+      if (!VALID_ENVIRONMENTS.has(env)) {
+        return res.status(400).json({ error: 'Invalid environment filter' });
+      }
       params.push(env);
       conditions.push(`p.environment = $${params.length}`);
     }
     if (region) {
+      if (!AWS_REGION_RE.test(region)) {
+        return res.status(400).json({ error: 'Invalid region filter' });
+      }
       params.push(region);
       conditions.push(`p.aws_region = $${params.length}`);
     }
@@ -231,10 +271,27 @@ router.get('/:id', authMiddleware, async (req, res) => {
 router.post('/', authMiddleware, requireRole('user'), audit('project.create'), async (req, res) => {
   const { name, description, aws_region, environment, backend_config } = req.body;
   if (!name || !name.trim()) return res.status(400).json({ error: 'Project name required' });
+  if (typeof name !== 'string' || name.trim().length > 255) {
+    return res.status(400).json({ error: 'Project name must be at most 255 characters' });
+  }
+  if (description !== undefined && (typeof description !== 'string' || description.length > 10_000)) {
+    return res.status(400).json({ error: 'Description must be text and at most 10,000 characters' });
+  }
+  const region = aws_region || DEFAULT_AWS_REGION;
+  if (!AWS_REGION_RE.test(region)) {
+    return res.status(400).json({ error: 'Invalid AWS region format' });
+  }
+  const env = environment || 'dev';
+  if (!VALID_ENVIRONMENTS.has(env)) {
+    return res.status(400).json({ error: 'Invalid environment. Use dev, test, stage, staging, or prod.' });
+  }
+  if (backend_config !== undefined && (backend_config === null || typeof backend_config !== 'object' || Array.isArray(backend_config))) {
+    return res.status(400).json({ error: 'backend_config must be a JSON object' });
+  }
   try {
     const result = await db.query(
       'INSERT INTO projects (name, description, aws_region, environment, backend_config, user_id) VALUES ($1,$2,$3,$4,$5,$6) RETURNING *',
-      [name.trim(), description || '', aws_region || DEFAULT_AWS_REGION, environment || 'dev', JSON.stringify(backend_config || {}), req.user.id]
+      [name.trim(), description || '', region, env, JSON.stringify(backend_config || {}), req.user.id]
     );
     res.status(201).json(result.rows[0]);
   } catch (e) { handleDbError(e, res, 'Failed to create project'); }
@@ -249,11 +306,26 @@ router.put('/:id', authMiddleware, audit('project.update'), async (req, res) => 
   if (name !== undefined && (typeof name !== 'string' || !name.trim())) {
     return res.status(400).json({ error: 'Project name must be a non-empty string' });
   }
+  if (name !== undefined && name.trim().length > 255) {
+    return res.status(400).json({ error: 'Project name must be at most 255 characters' });
+  }
+  if (description !== undefined && (typeof description !== 'string' || description.length > 10_000)) {
+    return res.status(400).json({ error: 'Description must be text and at most 10,000 characters' });
+  }
   if (aws_region !== undefined && (aws_region === null || aws_region === '')) {
     return res.status(400).json({ error: 'aws_region must be a non-empty string' });
   }
+  if (aws_region !== undefined && !AWS_REGION_RE.test(aws_region)) {
+    return res.status(400).json({ error: 'Invalid AWS region format' });
+  }
   if (environment !== undefined && (environment === null || environment === '')) {
     return res.status(400).json({ error: 'environment must be a non-empty string' });
+  }
+  if (environment !== undefined && !VALID_ENVIRONMENTS.has(environment)) {
+    return res.status(400).json({ error: 'Invalid environment. Use dev, test, stage, staging, or prod.' });
+  }
+  if (backend_config !== undefined && (backend_config === null || typeof backend_config !== 'object' || Array.isArray(backend_config))) {
+    return res.status(400).json({ error: 'backend_config must be a JSON object' });
   }
   try {
     // BUG-003 fix: use COALESCE so absent/undefined fields retain their current
@@ -288,12 +360,12 @@ router.delete('/:id', authMiddleware, audit('project.delete'), async (req, res) 
   // Validate UUID before hitting DB to avoid "invalid input syntax for type uuid" errors
   if (!UUID_RE.test(req.params.id)) return res.status(400).json({ error: 'Invalid project ID' });
   // Only admins or owners can delete
-  const proj = await db.query('SELECT user_id FROM projects WHERE id = $1', [req.params.id]);
-  if (!proj.rows.length) return res.status(404).json({ error: 'Not found' });
-  if (proj.rows[0].user_id !== req.user.id && req.user.role !== 'admin') {
-    return res.status(403).json({ error: 'Only the owner or an admin can delete a project' });
-  }
   try {
+    const proj = await db.query('SELECT user_id FROM projects WHERE id = $1', [req.params.id]);
+    if (!proj.rows.length) return res.status(404).json({ error: 'Not found' });
+    if (proj.rows[0].user_id !== req.user.id && req.user.role !== 'admin') {
+      return res.status(403).json({ error: 'Only the owner or an admin can delete a project' });
+    }
     await db.query('DELETE FROM projects WHERE id = $1', [req.params.id]);
     res.json({ deleted: true });
   } catch (e) { handleDbError(e, res, 'Failed to delete project'); }
@@ -306,6 +378,34 @@ router.post('/:id/resources', authMiddleware, audit('project.resources.save'), a
 
   const { resources, full_hcl } = req.body;
   if (!Array.isArray(resources)) return res.status(400).json({ error: 'resources must be an array' });
+  if (resources.length > 500) return res.status(400).json({ error: 'A project may contain at most 500 resources' });
+  if (typeof full_hcl !== 'undefined' && typeof full_hcl !== 'string') {
+    return res.status(400).json({ error: 'full_hcl must be a string' });
+  }
+  if (typeof full_hcl === 'string' && full_hcl.length > 2_000_000) {
+    return res.status(413).json({ error: 'full_hcl payload too large (max 2 MB)' });
+  }
+  for (const r of resources) {
+    if (!r || typeof r !== 'object') return res.status(400).json({ error: 'Each resource must be a JSON object' });
+    if (typeof r.service_type === 'string' && r.service_type.length > 100) {
+      return res.status(400).json({ error: 'service_type must be at most 100 characters' });
+    }
+    if (typeof r.resource_name === 'string' && r.resource_name.length > 255) {
+      return res.status(400).json({ error: 'resource_name must be at most 255 characters' });
+    }
+    if (typeof r.hcl_output === 'string' && r.hcl_output.length > 2_000_000) {
+      return res.status(413).json({ error: 'Resource HCL payload too large (max 2 MB)' });
+    }
+  }
+  const combinedSecretScan = [
+    typeof full_hcl === 'string' ? full_hcl : '',
+    ...resources.map(r => typeof r?.hcl_output === 'string' ? r.hcl_output : ''),
+  ].join('\n');
+  if (detectSecrets(combinedSecretScan).length > 0) {
+    return res.status(400).json({
+      error: 'Literal secret detected in HCL. Use aws_secretsmanager_secret_version or aws_ssm_parameter data sources instead.',
+    });
+  }
 
   const client = await db.connect();
   try {
@@ -433,7 +533,9 @@ router.post('/:id/resources', authMiddleware, audit('project.resources.save'), a
 
       try {
         // Preserve original raw config string in annotations if parsing failed
-        let annotationsToSave = r.annotations?.trim() ? r.annotations : null;
+        let annotationsToSave = typeof r.annotations === 'string' && r.annotations.trim()
+          ? r.annotations.trim()
+          : (r.annotations && typeof r.annotations === 'object' ? r.annotations : null);
         const isModule = r.is_module === true || r.is_module === 'true';
         const positionX = Number(r.position?.x ?? 0) || 0;
         const positionY = Number(r.position?.y ?? 0) || 0;
@@ -499,10 +601,13 @@ router.post('/:id/resources', authMiddleware, audit('project.resources.save'), a
 
     // Persist the full generated HCL on the project row so it can be restored
     // on next login even before the version history is loaded.
-    // Auto-add the column if it doesn't exist yet (idempotent).
-    try {
-      await client.query(`ALTER TABLE projects ADD COLUMN IF NOT EXISTS last_hcl TEXT DEFAULT ''`);
-    } catch { /* ignore if no permission — non-fatal */ }
+    // BUG-LASTHCL fix: this used to run `ALTER TABLE projects ADD COLUMN IF
+    // NOT EXISTS last_hcl ...` inside this transaction on EVERY save — the
+    // same ACCESS EXCLUSIVE-lock-on-every-request anti-pattern that BUG-019
+    // and M-03 already fixed for every other column in this file (see the
+    // ensureResourceColumns()/ensureVersionColumns() comments near the top).
+    // This one column was simply missed; `last_hcl` is now asserted once at
+    // startup in server.js's autoMigrate() alterStatements list instead.
     // BE-04 fix: persist the complete HCL supplied by the frontend (which includes
     // terraform {}, provider "aws" {}, backend {}, locals {}, variables {}, and
     // outputs {} blocks generated by buildFullHCL).  Fall back to per-resource
@@ -510,9 +615,10 @@ router.post('/:id/resources', authMiddleware, audit('project.resources.save'), a
     const fullHclToSave = full_hcl
       ? stripHtml(full_hcl)
       : resources.map(r => stripHtml(r.hcl_output || '')).join('\n\n');
-    if (fullHclToSave.trim()) {
-      await client.query('UPDATE projects SET last_hcl=$1 WHERE id=$2', [fullHclToSave, req.params.id]).catch(() => {});
-    }
+    await client.query(
+      'UPDATE projects SET last_hcl=$1, updated_at=NOW() WHERE id=$2',
+      [fullHclToSave, req.params.id]
+    );
 
     await client.query('COMMIT');
     res.json({ saved: true, count: resources.length });
@@ -547,6 +653,12 @@ router.post('/:id/versions', authMiddleware, audit('project.version.save'), asyn
   const project = await authoriseProject(req, res, ['editor', 'deployer', 'admin']);
   if (!project) return;
   const { full_hcl, resource_count, cost_estimate_usd, checkov_passed, checkov_failed, change_summary } = req.body;
+  if (typeof full_hcl !== 'string' || full_hcl.length > 2_000_000) {
+    return res.status(400).json({ error: 'full_hcl must be a string and at most 2 MB' });
+  }
+  if (typeof change_summary === 'string' && change_summary.length > 10_000) {
+    return res.status(400).json({ error: 'change_summary must be at most 10,000 characters' });
+  }
   try {
     // SECURITY/PERF FIX (M-03): see ensureVersionColumns() above — this used
     // to re-run 7 ALTER TABLE ADD COLUMN IF NOT EXISTS statements on every
@@ -594,6 +706,9 @@ router.get('/:id/versions/diff', authMiddleware, async (req, res) => {
 
   const { a, b } = req.query; // version numbers
   if (!a || !b) return res.status(400).json({ error: 'Query params a and b (version numbers) required' });
+  if (!/^\d+$/.test(String(a)) || !/^\d+$/.test(String(b))) {
+    return res.status(400).json({ error: 'Version numbers must be integers' });
+  }
 
   try {
     const result = await db.query(
@@ -639,6 +754,9 @@ router.post('/:id/members', authMiddleware, requireRole('user'), audit('project.
     const userRes = await db.query('SELECT id FROM users WHERE email = $1', [email.toLowerCase()]);
     if (!userRes.rows.length) return res.status(404).json({ error: 'User not found. They must register first.' });
     const inviteeId = userRes.rows[0].id;
+    if (inviteeId === req.user.id) {
+      return res.status(400).json({ error: 'You cannot invite yourself to this project' });
+    }
 
     await db.query(
       `INSERT INTO project_members (project_id, user_id, role, invited_by)
@@ -695,6 +813,7 @@ router.delete('/:id/members/:userId', authMiddleware, audit('project.member.remo
 router.put('/:id/members/:userId/accept', authMiddleware, audit('project.member.accept'), async (req, res) => {
   // Only the invited user may accept their own invitation.
   if (!UUID_RE.test(req.params.userId)) return res.status(400).json({ error: 'Invalid user ID' });
+  if (!UUID_RE.test(req.params.id)) return res.status(400).json({ error: 'Invalid project ID' });
   if (req.user.id !== req.params.userId) {
     return res.status(403).json({ error: 'You can only accept your own invitation' });
   }
@@ -716,9 +835,16 @@ router.put('/:id/members/:userId/accept', authMiddleware, audit('project.member.
       );
       if (!existing.rows.length) return res.status(404).json({ error: 'No invitation found for this project' });
       if (existing.rows[0].accepted_at) return res.status(409).json({ error: 'Invitation already accepted' });
+      return res.status(404).json({ error: 'Invitation could not be accepted' });
     }
     res.json({ accepted: true, role: result.rows[0]?.role });
   } catch (e) { handleDbError(e, res, 'Failed to accept invitation'); }
 });
 
 module.exports = router;
+// BUG-STARTUP-RACE fix: exposed so server.js can explicitly await these
+// once autoMigrate() has created the base tables, instead of relying purely
+// on the module-load-time call above (which loses the race on a fresh
+// database) and the per-request lazy retry below.
+module.exports.ensureResourceColumns = ensureResourceColumns;
+module.exports.ensureVersionColumns  = ensureVersionColumns;

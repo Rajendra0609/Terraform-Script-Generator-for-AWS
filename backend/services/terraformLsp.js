@@ -3,7 +3,7 @@ const { spawn }        = require('child_process');
 const fs               = require('fs');
 const os               = require('os');
 const path             = require('path');
-const { v4: uuidv4 }  = require('uuid');
+const { randomUUID: uuidv4 } = require('crypto'); // built-in; replaces ESM-only 'uuid' pkg
 const { pathToFileURL } = require('url');
 
 // ── Workspace base ────────────────────────────────────────────────────────────
@@ -18,7 +18,8 @@ const TFLSP_CMD = process.env.TF_LSP_PATH || 'terraform-ls';
 // dir could sit idle. Combined with the per-user/global caps added in
 // server.js, an idle session now self-terminates instead of permanently
 // occupying one of those slots.
-const IDLE_TIMEOUT_MS = parseInt(process.env.TF_LSP_IDLE_TIMEOUT_MS || String(20 * 60 * 1000), 10); // 20 min
+const IDLE_TIMEOUT_MS = parseInt(process.env.TF_LSP_IDLE_TIMEOUT_MS || String(60 * 60 * 1000), 10); // 60 min
+const HEARTBEAT_INTERVAL_MS = parseInt(process.env.TF_LSP_HEARTBEAT_MS || '30000', 10);
 
 // ── URI helpers ───────────────────────────────────────────────────────────────
 // The frontend uses stable virtual URIs: file:///terraform/<filename>
@@ -111,6 +112,7 @@ class TerraformLspSession {
     this.alive        = true;
     this.process      = null;
     this.idleTimer    = null;
+    this.heartbeatTimer = null;
   }
 
   _resetIdleTimer() {
@@ -148,6 +150,17 @@ class TerraformLspSession {
     this.ws.on('message', (msg) => this._onClientMessage(msg));
     this.ws.on('close',   ()    => this.dispose());
     this.ws.on('error',   ()    => this.dispose());
+
+    this.heartbeatTimer = setInterval(() => {
+      if (!this.alive || this.ws.readyState !== this.ws.OPEN) return;
+      try {
+        this.ws.ping();
+        this._resetIdleTimer();
+      } catch (_) {
+        this.dispose();
+      }
+    }, HEARTBEAT_INTERVAL_MS);
+    if (this.heartbeatTimer.unref) this.heartbeatTimer.unref();
 
     this._resetIdleTimer();
     this._sendClientLog('info', `terraform-ls session started (workspace: ${this.workspaceDir})`);
@@ -191,6 +204,7 @@ class TerraformLspSession {
 
   // ── stdout: terraform-ls → frontend ──────────────────────────────────────
   _onStdout(chunk) {
+    this._resetIdleTimer();
     this.stdoutBuffer = Buffer.concat([this.stdoutBuffer, chunk]);
     while (true) {
       const headerEnd = this.stdoutBuffer.indexOf('\r\n\r\n');
@@ -233,6 +247,19 @@ class TerraformLspSession {
       payload = JSON.parse(typeof rawMsg === 'string' ? rawMsg : rawMsg.toString('utf8'));
     } catch (err) {
       this.logger.warn('[terraform-lsp] Invalid JSON from client: ' + err.message);
+      return;
+    }
+
+    // Lightweight application-level heartbeat. It is not forwarded to
+    // terraform-ls and resets the idle timer.
+    if (payload.method === 'tfgen/ping') {
+      if (this.ws.readyState === this.ws.OPEN) {
+        this.ws.send(JSON.stringify({
+          jsonrpc: '2.0',
+          method: 'tfgen/pong',
+          params: { ts: payload.params?.ts || null },
+        }));
+      }
       return;
     }
 
@@ -296,6 +323,7 @@ class TerraformLspSession {
   }
 
   _onStderr(chunk) {
+    this._resetIdleTimer();
     const msg = chunk.toString('utf8').trim();
     if (!msg) return;
     this.logger.warn(`[terraform-ls stderr] ${msg}`);
@@ -307,7 +335,7 @@ class TerraformLspSession {
     const reason = code !== null ? `exit code ${code}` : `signal ${signal}`;
     this.logger.info(`[terraform-lsp] process exited (${reason})`);
     this._sendClientError(`terraform-ls stopped: ${reason}`);
-    this.dispose();
+    this.dispose(1011);
   }
 
   _writeToProcess(payload) {
@@ -337,6 +365,7 @@ class TerraformLspSession {
     if (!this.alive) return;
     this.alive = false;
     if (this.idleTimer) clearTimeout(this.idleTimer);
+    if (this.heartbeatTimer) clearInterval(this.heartbeatTimer);
     try { closeCode ? this.ws.close(closeCode) : this.ws.close(); } catch (_) {}
     try { if (this.process && !this.process.killed) this.process.kill('SIGKILL'); } catch (_) {}
     cleanupDir(this.workspaceDir);

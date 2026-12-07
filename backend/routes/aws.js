@@ -47,13 +47,16 @@ async function makeClient(region, userId) {
   if (userId) {
     try {
       const row = await db.query(
-        'SELECT access_key_id, secret_key_enc FROM user_aws_credentials WHERE user_id = $1',
+        'SELECT access_key_id, secret_key_enc, session_token_enc FROM user_aws_credentials WHERE user_id = $1',
         [userId]
       );
       if (row.rows.length > 0) {
         cfg.credentials = {
           accessKeyId:     row.rows[0].access_key_id,
           secretAccessKey: decrypt(row.rows[0].secret_key_enc),
+          ...(row.rows[0].session_token_enc
+            ? { sessionToken: decrypt(row.rows[0].session_token_enc) }
+            : {}),
         };
       }
     } catch (_) { /* fall through to env/instance creds */ }
@@ -187,11 +190,26 @@ router.get('/credentials', authMiddleware, async (req, res) => {
 
 // POST /api/aws/credentials
 router.post('/credentials', authMiddleware, audit('aws.credentials.save'), async (req, res) => {
-  const { access_key_id, secret_access_key, aws_region, label } = req.body;
+  const { access_key_id, secret_access_key, session_token, aws_region, label } = req.body;
   if (!access_key_id || !secret_access_key || !aws_region)
     return res.status(400).json({ error: 'access_key_id, secret_access_key and aws_region are required' });
   if (!/^(AKIA|ASIA)[0-9A-Z]{16}$/.test(access_key_id))
     return res.status(400).json({ error: 'Invalid Access Key ID format (must start with AKIA or ASIA followed by 16 uppercase characters)' });
+  if (typeof secret_access_key !== 'string' || secret_access_key.length < 40 || secret_access_key.length > 128) {
+    return res.status(400).json({ error: 'Invalid Secret Access Key format' });
+  }
+  if (session_token !== undefined && (typeof session_token !== 'string' || session_token.length > 4096)) {
+    return res.status(400).json({ error: 'session_token must be a string at most 4096 characters' });
+  }
+  if (access_key_id.startsWith('ASIA') && (!session_token || !session_token.trim())) {
+    return res.status(400).json({ error: 'Temporary ASIA credentials require a session_token' });
+  }
+  if (typeof aws_region !== 'string' || !/^[a-z]{2}(?:-[a-z]+)+-\d$/.test(aws_region)) {
+    return res.status(400).json({ error: 'Invalid AWS region format' });
+  }
+  if (label !== undefined && (typeof label !== 'string' || label.length > 255)) {
+    return res.status(400).json({ error: 'Credential label must be at most 255 characters' });
+  }
 
   // ── Helper: build an STSClient, respecting CUSTOM_STS_ENDPOINT ──────────────
   function makeStsClient(region, creds) {
@@ -204,6 +222,9 @@ router.post('/credentials', authMiddleware, audit('aws.credentials.save'), async
   async function persistCredentials(verifiedAt) {
     const now = new Date();
     const secretEnc = encrypt(secret_access_key);
+    const sessionEnc = session_token && session_token.trim()
+      ? encrypt(session_token.trim())
+      : null;
 
     // Auto-create the credentials table if it doesn't exist (safety net for DBs
     // that haven't run the latest migration).
@@ -214,6 +235,7 @@ router.post('/credentials', authMiddleware, audit('aws.credentials.save'), async
         aws_region      VARCHAR(50)  NOT NULL DEFAULT '${DEFAULT_AWS_REGION}',
         access_key_id   TEXT         NOT NULL,
         secret_key_enc  TEXT         NOT NULL,
+        session_token_enc TEXT,
         label           VARCHAR(255) DEFAULT 'My AWS Account',
         verified_at     TIMESTAMP,
         created_at      TIMESTAMP DEFAULT NOW(),
@@ -222,13 +244,14 @@ router.post('/credentials', authMiddleware, audit('aws.credentials.save'), async
     `).catch(() => {}); // table likely exists already
 
     await db.query(
-      `INSERT INTO user_aws_credentials(user_id,aws_region,access_key_id,secret_key_enc,label,verified_at,created_at,updated_at)
-       VALUES($1,$2,$3,$4,$5,$6,$7,$8)
+      `INSERT INTO user_aws_credentials(user_id,aws_region,access_key_id,secret_key_enc,session_token_enc,label,verified_at,created_at,updated_at)
+       VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)
        ON CONFLICT(user_id) DO UPDATE SET
          aws_region=EXCLUDED.aws_region, access_key_id=EXCLUDED.access_key_id,
-         secret_key_enc=EXCLUDED.secret_key_enc, label=EXCLUDED.label,
+         secret_key_enc=EXCLUDED.secret_key_enc, session_token_enc=EXCLUDED.session_token_enc,
+         label=EXCLUDED.label,
          verified_at=EXCLUDED.verified_at, updated_at=EXCLUDED.updated_at`,
-      [req.user.id, aws_region, access_key_id, secretEnc, label || 'My AWS Account', verifiedAt, now, now]
+      [req.user.id, aws_region, access_key_id, secretEnc, sessionEnc, label || 'My AWS Account', verifiedAt, now, now]
     );
   }
 
@@ -256,7 +279,11 @@ router.post('/credentials', authMiddleware, audit('aws.credentials.save'), async
   // goes directly to the configured URL.
   try {
     let identity;
-    const creds = { accessKeyId: access_key_id, secretAccessKey: secret_access_key };
+    const creds = {
+      accessKeyId: access_key_id,
+      secretAccessKey: secret_access_key,
+      ...(session_token ? { sessionToken: session_token.trim() } : {}),
+    };
 
     try {
       // Prefer CUSTOM_STS_ENDPOINT when set; otherwise use global (us-east-1)
@@ -331,21 +358,10 @@ router.post('/credentials', authMiddleware, audit('aws.credentials.save'), async
     }
 
     console.error('[aws/credentials POST]', e);
-    // Last resort: save credentials without verification rather than failing
-    // completely. The user can still use them and verify manually.
-    try {
-      await persistCredentials(null);
-      return res.json({
-        success: true,
-        warning: 'Credentials saved but could not be verified with AWS STS. ' +
-                 'Please ensure your Access Key ID and Secret Access Key are correct. ' +
-                 `Error: ${msg}`,
-        accountInfo: null,
-      });
-    } catch (dbErr) {
-      console.error('[aws/credentials POST] DB fallback error:', dbErr.message);
-      return res.status(500).json({ error: 'Failed to save credentials: ' + dbErr.message });
-    }
+    return res.status(502).json({
+      error: 'AWS STS verification did not complete. Credentials were not saved.',
+      detail: msg,
+    });
   }
 });
 
