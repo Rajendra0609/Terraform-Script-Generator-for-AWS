@@ -83,7 +83,7 @@ provider "aws" {
 
 # ── Data sources ──────────────────────────────────────────────────────────────
 data "aws_caller_identity" "current" {}
-data "aws_region"          "current" {}
+data "aws_region" "current" {}
 
 # ── GitHub Actions OIDC Provider ─────────────────────────────────────────────
 # Fetches the GitHub OIDC TLS thumbprint automatically so it never goes stale
@@ -231,12 +231,18 @@ data "aws_eks_cluster" "tfgen" {
   name  = var.eks_cluster_name
 }
 
+# The EKS OIDC issuer has its own TLS certificate, so its thumbprint must come from it
+data "tls_certificate" "eks" {
+  count = local.create_irsa ? 1 : 0
+  url   = data.aws_eks_cluster.tfgen[0].identity[0].oidc[0].issuer
+}
+
 resource "aws_iam_openid_connect_provider" "eks" {
   count = local.create_irsa ? 1 : 0
   url   = data.aws_eks_cluster.tfgen[0].identity[0].oidc[0].issuer
 
   client_id_list  = ["sts.amazonaws.com"]
-  thumbprint_list = [data.tls_certificate.github_actions.certificates[0].sha1_fingerprint]
+  thumbprint_list = [data.tls_certificate.eks[0].certificates[0].sha1_fingerprint]
 
   tags = {
     Name      = "eks-oidc-${var.eks_cluster_name}"
@@ -304,9 +310,9 @@ resource "aws_iam_role_policy" "tfgen_worker_permissions" {
       },
       # SSM Parameter Store for config
       {
-        Sid    = "SSMParameters"
-        Effect = "Allow"
-        Action = ["ssm:GetParameter", "ssm:GetParameters", "ssm:GetParametersByPath"]
+        Sid      = "SSMParameters"
+        Effect   = "Allow"
+        Action   = ["ssm:GetParameter", "ssm:GetParameters", "ssm:GetParametersByPath"]
         Resource = "arn:aws:ssm:${var.aws_region}:${data.aws_caller_identity.current.account_id}:parameter/tfgen/*"
       },
     ]
