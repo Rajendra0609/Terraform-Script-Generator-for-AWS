@@ -24,6 +24,7 @@ router.use(attachAuditResponseHook);
 const terraformComputeLimiter = rateLimit({
   windowMs: 15 * 60 * 1000, // 15 minutes
   max: 20,
+  store: require('../utils/redisRateLimitStore').createRedisRateLimitStore('tfgen:rl:terraform-compute'),
   standardHeaders: true,
   legacyHeaders: false,
   keyGenerator: (req) => req.ip || req.connection?.remoteAddress || 'unknown',
@@ -88,6 +89,9 @@ function guardHcl(req, res) {
 function readRunnerMode(req) {
   const mode = req.body?.runner;
   if (mode === 'local' || mode === 'docker') return mode;
+  if (process.env.NODE_ENV === 'production') {
+    return process.env.TERRAFORM_RUNNER_MODE === 'local' ? 'local' : 'docker';
+  }
   return 'auto';
 }
 
@@ -100,15 +104,96 @@ function isValidProjectId(v) {
  * id up front so the same id is shared by: the DB row, the BullMQ job, and
  * the WebSocket channel the frontend subscribes to for live logs/result.
  */
-async function createExecutionJobRow({ projectId, userId, type, hcl }) {
+async function createExecutionJobRow({
+  projectId,
+  userId,
+  type,
+  hcl,
+  planJobId = null,
+  idempotencyKey = null,
+  correlationId = null,
+}) {
   const id = crypto.randomUUID();
   const hclHash = crypto.createHash('sha256').update(hcl).digest('hex');
-  await db.query(
-    `INSERT INTO execution_jobs (id, project_id, user_id, type, status, hcl_hash)
-     VALUES ($1, $2, $3, $4, 'queued', $5)`,
-    [id, projectId || null, userId || null, type, hclHash]
-  );
-  return id;
+  let returned = null;
+
+  await db.withTransaction(async (client) => {
+    if (projectId) {
+      await client.query(
+        'SELECT pg_advisory_xact_lock(hashtext($1))',
+        [`tfgen:${projectId}:${type}`]
+      );
+    }
+
+    if (idempotencyKey && projectId) {
+      const existing = await client.query(
+        `SELECT id, status, hcl_hash, plan_job_id
+           FROM execution_jobs
+          WHERE project_id = $1
+            AND type = $2
+            AND idempotency_key = $3
+          LIMIT 1`,
+        [projectId, type, idempotencyKey]
+      );
+      if (existing.rows.length) {
+        const row = existing.rows[0];
+        if (row.hcl_hash !== hclHash || (planJobId && row.plan_job_id !== planJobId)) {
+          const err = new Error('Idempotency key reused with different apply inputs.');
+          err.statusCode = 409;
+          err.code = 'IDEMPOTENCY_KEY_CONFLICT';
+          throw err;
+        }
+        returned = { ...row, idempotency_existing: true };
+        return;
+      }
+    }
+
+    if (type === 'apply' && projectId) {
+      const active = await client.query(
+        `SELECT id
+           FROM execution_jobs
+          WHERE project_id = $1
+            AND type = 'apply'
+            AND status IN ('queued', 'running')
+          LIMIT 1`,
+        [projectId]
+      );
+      if (active.rows.length) {
+        const err = new Error('An apply is already in progress for this project.');
+        err.statusCode = 409;
+        err.code = 'APPLY_IN_PROGRESS';
+        err.activeJobId = active.rows[0].id;
+        throw err;
+      }
+    }
+
+    await client.query(
+      `INSERT INTO execution_jobs
+         (id, project_id, user_id, type, status, hcl_hash,
+          plan_job_id, idempotency_key, correlation_id, apply_state)
+       VALUES ($1, $2, $3, $4, 'queued', $5, $6, $7, $8, $9)`,
+      [
+        id,
+        projectId || null,
+        userId || null,
+        type,
+        hclHash,
+        planJobId,
+        idempotencyKey,
+        correlationId,
+        type === 'apply' ? 'queued' : null,
+      ]
+    );
+    returned = {
+      id,
+      status: 'queued',
+      hcl_hash: hclHash,
+      plan_job_id: planJobId,
+      idempotency_existing: false,
+    };
+  });
+
+  return returned;
 }
 
 const { DEFAULT_AWS_REGION } = require('../config/region');
@@ -380,6 +465,43 @@ router.post('/apply', authMiddleware, audit('terraform.apply'), async (req, res)
   if (!projectId) {
     return res.status(400).json({ error: 'project_id is required to run apply' });
   }
+  const planJobId = typeof req.body.plan_job_id === 'string' ? req.body.plan_job_id : null;
+  if (!planJobId || !UUID_RE.test(planJobId)) {
+    return res.status(400).json({
+      error: 'plan_job_id is required. Run terraform plan and apply only the saved plan.',
+      code: 'PLAN_REQUIRED',
+    });
+  }
+  const idempotencyKey = String(req.headers['idempotency-key'] || req.body.idempotency_key || '').trim();
+  if (idempotencyKey && (idempotencyKey.length > 128 || !/^[A-Za-z0-9._:-]+$/.test(idempotencyKey))) {
+    return res.status(400).json({ error: 'Invalid Idempotency-Key header.', code: 'INVALID_IDEMPOTENCY_KEY' });
+  }
+
+  const planJob = await db.query(
+    `SELECT id, project_id, user_id, status, hcl_hash, plan_key, plan_hash
+       FROM execution_jobs
+      WHERE id = $1`,
+    [planJobId]
+  );
+  const planRow = planJob.rows[0];
+  if (!planRow ||
+      planRow.project_id !== projectId ||
+      planRow.user_id !== req.user.id ||
+      planRow.status !== 'succeeded' ||
+      !planRow.plan_key ||
+      !planRow.plan_hash) {
+    return res.status(409).json({
+      error: 'The selected terraform plan is missing, stale, or belongs to another project/user.',
+      code: 'INVALID_PLAN_JOB',
+    });
+  }
+  const hclHash = crypto.createHash('sha256').update(hcl).digest('hex');
+  if (planRow.hcl_hash !== hclHash) {
+    return res.status(409).json({
+      error: 'The HCL changed after the plan was generated. Run a new plan.',
+      code: 'HCL_DIFFERS_FROM_PLAN',
+    });
+  }
 
   // Role check — only deployer / owner may apply
   // SECURITY FIX (L-02): this list used to include 'user' too, which is
@@ -433,24 +555,70 @@ router.post('/apply', authMiddleware, audit('terraform.apply'), async (req, res)
   const mode = readRunnerMode(req);
 
   try {
-    const jobId = await createExecutionJobRow({ projectId, userId: req.user.id, type: 'apply', hcl });
+    const existing = await createExecutionJobRow({
+      projectId,
+      userId: req.user.id,
+      type: 'apply',
+      hcl,
+      planJobId,
+      idempotencyKey: idempotencyKey || null,
+      correlationId: req.correlationId || null,
+    });
 
-    // Always enqueue — never run apply inline on the HTTP request
-    // (apply is too slow; even the in-process fallback fires the processor
-    //  asynchronously and returns immediately here). Note: no credential
-    // material in this payload — see SECURITY FIX comment above.
+    if (existing.idempotency_existing) {
+      return res.status(existing.status === 'succeeded' ? 200 : 202).json({
+        jobId: existing.id,
+        status: existing.status,
+        message: 'Apply already submitted for this idempotency key.',
+        wsUrl: `/ws/jobs?id=${existing.id}`,
+      });
+    }
+
     await enqueue(
-      { jobId, type: 'apply', hcl, mode, projectId, userId: req.user.id, useRealCredentials: true },
+      {
+        jobId: existing.id,
+        type: 'apply',
+        hcl,
+        mode,
+        projectId,
+        userId: req.user.id,
+        useRealCredentials: true,
+        planJobId,
+        planKey: planRow.plan_key,
+        planHash: planRow.plan_hash,
+      },
       dispatchAndPersist
     );
 
     res.status(202).json({
-      jobId,
+      jobId: existing.id,
       status: 'queued',
-      message: 'Apply job queued. Subscribe to /ws/jobs?id=' + jobId + ' for live logs.',
-      wsUrl: `/ws/jobs?id=${jobId}`,
+      message: 'Apply job queued. Subscribe to /ws/jobs?id=' + existing.id + ' for live logs.',
+      wsUrl: `/ws/jobs?id=${existing.id}`,
     });
   } catch (e) {
+    if (e.statusCode === 409) {
+      return res.status(409).json({
+        error: e.message,
+        code: e.code || 'APPLY_CONFLICT',
+        activeJobId: e.activeJobId,
+      });
+    }
+    if (e.code === 'REDIS_REQUIRED') {
+      await db.query(
+        `UPDATE execution_jobs
+            SET status = 'failed',
+                error = 'Redis-backed apply queue unavailable',
+                finished_at = NOW(),
+                apply_state = 'cancelled'
+          WHERE id = $1`,
+        [e.jobId || null]
+      ).catch(() => {});
+      return res.status(503).json({
+        error: 'Apply queue is unavailable. Retry when Redis-backed job processing is healthy.',
+        code: 'APPLY_QUEUE_UNAVAILABLE',
+      });
+    }
     handleDbError(e, res, 'Terraform apply failed');
   }
 });

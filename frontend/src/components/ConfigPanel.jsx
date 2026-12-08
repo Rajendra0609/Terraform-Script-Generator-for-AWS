@@ -295,13 +295,25 @@ function generateEc2HCL(instances) {
                           : `  subnet_id     = "${escapeHclString(sr)}"`;
     }
 
+    let securityGroupLine = '';
+    if (inst.vpc_security_group_ids || inst.security_group_refs) {
+      const raw = inst.vpc_security_group_ids || inst.security_group_refs;
+      const refs = String(raw).split(',').map(s => s.trim()).filter(Boolean);
+      if (refs.length) securityGroupLine = `  vpc_security_group_ids = [${refs.map(ref => {
+        const isRef = /^(aws_[a-z0-9_]+\.[A-Za-z0-9_-]+\.id|module\.[A-Za-z0-9_-]+)/.test(ref);
+        return isRef ? ref : `"${escapeHclString(ref)}"`;
+      }).join(', ')}]`;
+    }
+
     const lines = [
       `  ami           = "${escapeHclString(inst.ami_id || 'data.aws_ami.latest.id')}"`,
       `  instance_type = "${escapeHclString(inst.instance_type || 't3.micro')}"`,
       subnetLine,
+      securityGroupLine,
       inst.key_name    && `  key_name      = "${escapeHclString(inst.key_name)}"`,
       `  associate_public_ip_address = ${inst.associate_public_ip ? 'true' : 'false'}`,
       `  monitoring    = ${inst.monitoring ? 'true' : 'false'}`,
+      `\n  metadata_options {\n    http_tokens            = "required"\n    http_endpoint          = "enabled"\n    instance_metadata_tags = "enabled"\n  }`,
       inst.user_data   && `  user_data     = base64encode(<<-EOF\n    ${String(inst.user_data).trim()}\n  EOF\n  )`,
       `\n  root_block_device {\n    volume_size = ${Number(inst.root_volume_size) || 20}\n    volume_type = "${escapeHclString(inst.root_volume_type || 'gp3')}"\n    encrypted   = true\n  }`,
       `\n  tags = { Name = "${escapeHclString(inst.name || resName)}" }`,
@@ -310,7 +322,7 @@ function generateEc2HCL(instances) {
   }).join('\n\n');
 }
 
-export default function ConfigPanel({ service, config, onChange, isModule, onToggleModule, region, allResources }) {
+export default function ConfigPanel({ service, config, onChange, isModule, onToggleModule, region, allResources, onCreateResource }) {
   const { c } = useTheme();
 
   if (!service) return <EmptyState c={c} />;
@@ -412,6 +424,8 @@ export default function ConfigPanel({ service, config, onChange, isModule, onTog
           handleChange={handleChange}
           region={region}
           c={c}
+          allResources={allResources}
+          onCreateResource={onCreateResource}
         />
 
         {/* Auto-inject SG rules editor for security_group resources */}
@@ -495,7 +509,7 @@ export default function ConfigPanel({ service, config, onChange, isModule, onTog
 }
 
 // --- Grouped Fields Component -------------------------------------------------
-function GroupedFields({ service, config, handleChange, region, c }) {
+function GroupedFields({ service, config, handleChange, region, c, allResources, onCreateResource }) {
   const groups = FIELD_GROUPS[service.service_type];
   const schema = service.schema_def || [];
 
@@ -504,7 +518,7 @@ function GroupedFields({ service, config, handleChange, region, c }) {
     return (
       <>
         {schema.map((field, idx) => (
-          <FieldRow key={field.id} field={field} value={config[field.id] ?? field.default ?? ''} onChange={val => handleChange(field.id, val)} region={region} c={c} wiredFrom={service?.wiredFrom?.[field.id]} isFirst={idx === 0} />
+          <FieldRow key={field.id} field={field} value={config[field.id] ?? field.default ?? ''} onChange={val => handleChange(field.id, val)} region={region} c={c} config={config} allResources={allResources} onCreateResource={onCreateResource} wiredFrom={service?.wiredFrom?.[field.id]} isFirst={idx === 0} />
         ))}
       </>
     );
@@ -528,13 +542,14 @@ function GroupedFields({ service, config, handleChange, region, c }) {
     <>
       {grouped.map((group, gi) => (
         <FieldGroup key={group.id} group={group} config={config} handleChange={handleChange}
-          region={region} c={c} service={service} defaultOpen={gi < 3} />
+          region={region} c={c} service={service} defaultOpen={gi < 3}
+          allResources={allResources} onCreateResource={onCreateResource} />
       ))}
     </>
   );
 }
 
-function FieldGroup({ group, config, handleChange, region, c, service, defaultOpen }) {
+function FieldGroup({ group, config, handleChange, region, c, service, defaultOpen, allResources, onCreateResource }) {
   const [open, setOpen] = useState(defaultOpen);
   const warnings = group.fieldDefs.filter(f => getFieldWarning(f.id, config[f.id]));
   const filled   = group.fieldDefs.filter(f => config[f.id] && String(config[f.id]).trim() !== '');
@@ -564,7 +579,7 @@ function FieldGroup({ group, config, handleChange, region, c, service, defaultOp
       {open && (
         <div style={{ padding: '14px 16px', display: 'flex', flexDirection: 'column', gap: 16 }}>
           {group.fieldDefs.map((field, idx) => (
-            <FieldRow key={field.id} field={field} value={config[field.id] ?? field.default ?? ''} onChange={val => handleChange(field.id, val)} region={region} c={c} wiredFrom={service?.wiredFrom?.[field.id]} isFirst={idx === 0} />
+            <FieldRow key={field.id} field={field} value={config[field.id] ?? field.default ?? ''} onChange={val => handleChange(field.id, val)} region={region} c={c} config={config} allResources={allResources} onCreateResource={onCreateResource} wiredFrom={service?.wiredFrom?.[field.id]} isFirst={idx === 0} />
           ))}
         </div>
       )}
@@ -573,7 +588,214 @@ function FieldGroup({ group, config, handleChange, region, c, service, defaultOp
 }
 
 // --- Field Row ----------------------------------------------------------------
-function FieldRow({ field, value, onChange, region, c, wiredFrom }) {
+function extractVpcName(value) {
+  const text = String(value || '').trim();
+  const refMatch = text.match(/^aws_vpc\.([A-Za-z0-9_-]+)\.id$/);
+  if (refMatch) return refMatch[1];
+  return text;
+}
+
+function buildResourceReference(resource, typeHint) {
+  const name = sanitizeHclIdentifier(
+    resource?.config?.name ||
+    resource?.config?.identifier ||
+    resource?.label ||
+    resource?.resource_name ||
+    resource?._id ||
+    typeHint,
+    typeHint
+  );
+  const blockType = {
+    vpc: 'aws_vpc',
+    subnet: 'aws_subnet',
+    security_group: 'aws_security_group',
+    db_subnet_group: 'aws_db_subnet_group',
+  }[typeHint] || `aws_${typeHint}`;
+  const attribute = typeHint === 'db_subnet_group' ? 'name' : 'id';
+  return `${blockType}.${name}.${attribute}`;
+}
+
+function ReferencePicker({ field, value, onChange, allResources, config, region, c, onCreateResource }) {
+  const fieldId = String(field.id || '').toLowerCase();
+  let candidateType = null;
+  if (/^subnet_id$|^subnet_ids$|subnet_id|subnet_ids|subnets/.test(fieldId)) candidateType = 'subnet';
+  else if (/vpc_security_group|security_group_ids|security_groups/.test(fieldId)) candidateType = 'security_group';
+  else if (fieldId === 'vpc_id') candidateType = 'vpc';
+  else if (/db_subnet_group|subnet_group_name/.test(fieldId)) candidateType = 'db_subnet_group';
+  if (!candidateType) return null;
+
+  const listMode = /ids$|subnet_ids|security_group_ids|security_groups|subnets/.test(fieldId);
+  const candidates = (allResources || []).filter(resource => resource.service_type === candidateType);
+  const vpcResources = (allResources || []).filter(resource => resource.service_type === 'vpc');
+
+  let filteredCandidates = candidates;
+  if (candidateType === 'subnet' || candidateType === 'security_group') {
+    let selectedVpcName = extractVpcName(config?.vpc_id || '');
+    if (!selectedVpcName && vpcResources.length === 1) {
+      selectedVpcName = buildResourceReference(vpcResources[0], 'vpc').match(/^aws_vpc\.([A-Za-z0-9_-]+)\.id$/)?.[1] || '';
+    }
+    if (selectedVpcName) {
+      filteredCandidates = candidates.filter(resource => {
+        const resourceVpc = extractVpcName(resource?.config?.vpc_id || '');
+        return resourceVpc === selectedVpcName;
+      });
+    }
+  }
+
+  const options = filteredCandidates.map(resource => ({
+    resource,
+    ref: buildResourceReference(resource, candidateType),
+  }));
+
+  const selected = listMode
+    ? String(value || '').split(',').map(v => v.trim()).filter(Boolean)
+    : String(value || '').trim();
+
+  let selectedVpcName = extractVpcName(config?.vpc_id || '');
+  if (!selectedVpcName && vpcResources.length === 1) {
+    selectedVpcName = sanitizeHclIdentifier(
+      vpcResources[0]?.config?.name || vpcResources[0]?.label || 'vpc',
+      'vpc'
+    );
+  }
+  const selectedVpcResource = vpcResources.find(resource => {
+    const resourceName = sanitizeHclIdentifier(
+      resource?.config?.name || resource?.label || 'vpc',
+      'vpc'
+    );
+    const resourceVpcName = extractVpcName(resource?.config?.vpc_id || '');
+    return resourceName === selectedVpcName || resourceVpcName === selectedVpcName;
+  }) || (vpcResources.length === 1 ? vpcResources[0] : null);
+  const selectedVpcRef = selectedVpcResource
+    ? buildResourceReference(selectedVpcResource, 'vpc')
+    : (config?.vpc_id || '');
+
+  let createType = candidateType;
+  let createLabel = candidateType === 'subnet'
+    ? 'Create Subnet'
+    : candidateType === 'security_group'
+      ? 'Create Security Group'
+      : candidateType === 'vpc'
+        ? 'Create VPC'
+        : candidateType === 'db_subnet_group'
+          ? 'Create DB Subnet Group'
+          : 'Create Resource';
+
+  if ((candidateType === 'subnet' || candidateType === 'security_group') &&
+      !selectedVpcResource) {
+    createType = vpcResources.length === 0 ? 'vpc' : null;
+    createLabel = 'Create VPC';
+  }
+  const canCreate = typeof onCreateResource === 'function' && createType;
+
+  const handleCreate = () => {
+    if (!canCreate) return;
+    const defaults = { environment: 'dev' };
+    if (candidateType === 'subnet') {
+      defaults.vpc_id = selectedVpcRef;
+      defaults.availability_zone = `${region || DEFAULT_AWS_REGION}a`;
+      defaults.map_public_ip = false;
+      defaults.cidr_block = '10.0.1.0/24';
+    }
+    if (candidateType === 'security_group') {
+      defaults.vpc_id = selectedVpcRef;
+      defaults.description = 'Managed by Terraform';
+      defaults.ingress_port = '80';
+      defaults.ingress_protocol = 'tcp';
+      defaults.ingress_cidr = '10.0.0.0/16';
+    }
+    if (candidateType === 'db_subnet_group') {
+      defaults.description = 'RDS subnet group';
+      defaults.subnet_ids = (allResources || [])
+        .filter(resource => resource.service_type === 'subnet')
+        .slice(0, 2)
+        .map(resource => buildResourceReference(resource, 'subnet'))
+        .join(', ');
+    }
+    if (createType === 'vpc') {
+      defaults.cidr_block = '10.0.0.0/16';
+      defaults.enable_dns_hostnames = true;
+      defaults.enable_dns_support = true;
+      onCreateResource(createType, defaults, 'vpc_id');
+      return;
+    }
+    onCreateResource(createType, defaults, field.id);
+  };
+
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+      {listMode ? (
+        <select
+          multiple
+          value={selected}
+          onChange={e => onChange(Array.from(e.target.selectedOptions, opt => opt.value).join(', '))}
+          style={{
+            background: c.inputBg,
+            border: `1px solid ${options.length ? c.bd : '#ef4444'}`,
+            borderRadius: 6,
+            color: c.fg,
+            padding: '7px 10px',
+            fontSize: 12,
+            fontFamily: 'JetBrains Mono, monospace',
+            width: '100%',
+            minHeight: options.length ? 76 : 42,
+            boxSizing: 'border-box',
+            outline: 'none',
+          }}
+        >
+          {options.map(option => (
+            <option key={option.ref} value={option.ref}>{option.resource.label || option.resource.resource_name || option.ref}</option>
+          ))}
+        </select>
+      ) : (
+        <select
+          value={selected}
+          onChange={e => onChange(e.target.value)}
+          style={{
+            background: c.inputBg,
+            border: `1px solid ${options.length ? c.bd : '#ef4444'}`,
+            borderRadius: 6,
+            color: c.fg,
+            padding: '7px 10px',
+            fontSize: 12,
+            fontFamily: 'JetBrains Mono, monospace',
+            width: '100%',
+            boxSizing: 'border-box',
+            outline: 'none',
+            cursor: 'pointer',
+          }}
+        >
+          <option value="">Select {candidateType.replace('_', ' ')}</option>
+          {selected && !options.some(option => option.ref === selected) && (
+            <option value={selected}>{selected}</option>
+          )}
+          {options.map(option => (
+            <option key={option.ref} value={option.ref}>{option.resource.label || option.resource.resource_name || option.ref}</option>
+          ))}
+        </select>
+      )}
+
+      {options.length === 0 && (
+        <div style={{ padding: '8px 10px', border: '1px solid #FECACA', background: '#FEF2F2', borderRadius: 6, color: '#991B1B', fontSize: 11, lineHeight: 1.5 }}>
+          {candidateType === 'subnet'
+            ? 'No subnet exists in the project. A subnet is required for EC2 to avoid launching in the account default VPC.'
+            : candidateType === 'security_group'
+              ? 'No security group exists for this VPC. Create or associate a security group before applying.'
+              : candidateType === 'vpc'
+                ? 'No VPC exists. Create a VPC before creating subnet-dependent resources.'
+                : `No ${candidateType.replace('_', ' ')} exists yet.`}
+          {canCreate && (
+            <button type="button" onClick={handleCreate} style={{ display: 'block', marginTop: 6, border: '1px solid #FCA5A5', background: '#FFFFFF', color: '#991B1B', borderRadius: 5, padding: '5px 8px', cursor: 'pointer', fontSize: 11, fontWeight: 700 }}>
+              + {createLabel}
+            </button>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function FieldRow({ field, value, onChange, region, c, wiredFrom, config, allResources, onCreateResource }) {
   const warning = getFieldWarning(field.id, value);
   const inlineHelp = FIELD_INLINE_HELP[field.id];
   return (
@@ -602,7 +824,18 @@ function FieldRow({ field, value, onChange, region, c, wiredFrom }) {
         </div>
       )}
 
-      {field.type === 'select' ? (
+      {['subnet_id', 'subnet_ids', 'vpc_security_group_ids', 'security_group_ids', 'security_groups', 'vpc_id', 'db_subnet_group_name', 'subnet_group_name'].includes(field.id) ? (
+        <ReferencePicker
+          field={field}
+          value={value}
+          onChange={onChange}
+          allResources={allResources}
+          config={config}
+          region={region}
+          c={c}
+          onCreateResource={onCreateResource}
+        />
+      ) : field.type === 'select' ? (
         <DynamicSelect field={field} region={region} value={value} onChange={onChange} c={c} />
       ) : field.type === 'number' ? (
         <input type="number" value={value} onChange={e => onChange(e.target.value)}

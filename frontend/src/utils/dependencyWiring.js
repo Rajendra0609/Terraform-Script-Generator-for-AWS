@@ -1,4 +1,4 @@
-import { generateHCL } from '../engine/templateEngine';
+import { generateHCL, sanitizeHclIdentifier } from '../engine/templateEngine';
 
 // Detect primary terraform resource identifier from a template body.
 function detectPrimaryResourceBlock(templateBody) {
@@ -17,8 +17,15 @@ function buildReference(resource) {
   const template = resource.template_body || resource.module_body || '';
   const block = detectPrimaryResourceBlock(template) || `aws_${resource.service_type}`;
   // Use configured name when available
-  const name = (resource.config && resource.config.name) || resource.label || resource._id;
-  return `${block}.${name}.id`;
+  const name = sanitizeHclIdentifier(
+    (resource.config && resource.config.name) ||
+    resource.label ||
+    resource._id ||
+    resource.service_type,
+    resource.service_type
+  );
+  const attribute = resource.service_type === 'db_subnet_group' ? 'name' : 'id';
+  return `${block}.${name}.${attribute}`;
 }
 
 // Given a target field id, return whether it expects a list
@@ -33,6 +40,7 @@ function candidateServiceTypesForField(fieldId) {
   if (fieldId.includes('subnet_ids') || fieldId.includes('subnets')) return ['subnet'];
   if (fieldId.includes('vpc_id') || fieldId === 'vpc') return ['vpc'];
   if (fieldId.includes('security_group') || fieldId.includes('sg')) return ['security_group'];
+  if (fieldId.includes('db_subnet_group') || fieldId.includes('subnet_group_name')) return ['db_subnet_group'];
   if (fieldId.includes('eip') || fieldId.includes('allocation_id')) return ['elastic_ip'];
   if (fieldId.includes('iam_role') || fieldId.includes('role_arn') || fieldId.includes('instance_profile')) return ['iam_role'];
   if (fieldId.includes('iam_policy') || fieldId.includes('policy_arn')) return ['iam_policy'];
@@ -43,7 +51,6 @@ function candidateServiceTypesForField(fieldId) {
   if (fieldId.includes('sqs_queue') || fieldId.includes('queue_arn') || fieldId.includes('queue_url')) return ['sqs_queue'];
   if (fieldId.includes('lambda') || fieldId.includes('function_name') || fieldId.includes('function_arn') || fieldId.includes('lambda_arn')) return ['lambda'];
   if (fieldId.includes('cluster_arn') || fieldId.includes('cluster_name')) return ['eks', 'ecs_cluster'];
-  if (fieldId.includes('db_subnet_group')) return ['subnet'];
   if (fieldId.includes('route_table') || fieldId.includes('route_table_id')) return ['route_table'];
   if (fieldId.includes('internet_gateway') || fieldId.includes('igw_id') || fieldId.includes('gateway_id')) return ['internet_gateway'];
   if (fieldId.includes('nat_gateway') || fieldId.includes('nat_id')) return ['nat_gateway'];
@@ -116,7 +123,18 @@ export function autoWireResource(resource, resources, environment = 'dev') {
     let found = null;
     // find first matching resource of candidate types
     for (const t of candidatesTypes) {
-      found = resources.find(r => r.service_type === t && r._id !== resource._id);
+      found = resources.find(r => {
+        if (r.service_type !== t || r._id === resource._id) return false;
+        if (t !== 'subnet' && t !== 'security_group') return true;
+        const targetVpc = resource.config?.vpc_id
+          ? String(resource.config.vpc_id).match(/^aws_vpc\.([A-Za-z0-9_-]+)\.id$/)?.[1]
+          : '';
+        if (!targetVpc) return true;
+        const candidateVpc = r.config?.vpc_id
+          ? String(r.config.vpc_id).match(/^aws_vpc\.([A-Za-z0-9_-]+)\.id$/)?.[1]
+          : '';
+        return candidateVpc === targetVpc;
+      });
       if (found) break;
     }
     if (!found) continue;
@@ -124,7 +142,20 @@ export function autoWireResource(resource, resources, environment = 'dev') {
     // build reference(s)
     if (expectsList(id)) {
       // use all matching resources of that type
-      const matches = resources.filter(r => r.service_type === found.service_type && r._id !== resource._id);
+      let matches = resources.filter(r => r.service_type === found.service_type && r._id !== resource._id);
+      if (found.service_type === 'subnet' || found.service_type === 'security_group') {
+        const targetVpc = resource.config?.vpc_id
+          ? String(resource.config.vpc_id).match(/^aws_vpc\.([A-Za-z0-9_-]+)\.id$/)?.[1]
+          : '';
+        if (targetVpc) {
+          matches = matches.filter(r => {
+            const candidateVpc = r.config?.vpc_id
+              ? String(r.config.vpc_id).match(/^aws_vpc\.([A-Za-z0-9_-]+)\.id$/)?.[1]
+              : '';
+            return candidateVpc === targetVpc;
+          });
+        }
+      }
       if (matches.length === 0) continue;
       const refs = matches.map(m => buildReference(m));
       newConfig[id] = refs.join(', ');

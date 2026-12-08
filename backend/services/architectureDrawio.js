@@ -31,6 +31,12 @@ const RESICON = {
   waf: 'waf', apigw: 'api_gateway', route53: 'route_53', sns: 'simple_notification_service',
   sqs: 'simple_queue_service', internet: 'users',
   peering: 'peering', route_table: 'route_table',
+  target_group: 'elastic_load_balancing', listener: 'elastic_load_balancing',
+  listener_rule: 'elastic_load_balancing', launch_template: 'ec2',
+  security_group: 'security_group', iam_role: 'identity_and_access_management_role',
+  iam_profile: 'identity_and_access_management_role', iam_policy: 'identity_and_access_management',
+  ssm_parameter: 'systems_manager', db_subnet_group: 'rds',
+  acm: 'certificate_manager',
 };
 
 const GROUP_STYLE = {

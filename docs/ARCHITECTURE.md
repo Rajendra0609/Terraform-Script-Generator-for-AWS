@@ -29,7 +29,7 @@ Colour key: blue is an existing component, green was added in this release, ambe
 | `moduleAnalyzer.js` | Module inventory, dependency graph, cycles, issues, Markdown and Mermaid output | Yes |
 | `codeReview.js` | Verdict, auto-fix, pull-request diff mapping | Yes |
 | `githubClient.js` | GitHub REST client: validated inputs, timeouts, rate limits, token scrubbing | Yes |
-| `githubStore.js` | Per-user GitHub token, encrypted with the same AES-256-GCM helper as AWS credentials | Yes |
+| `githubStore.js` | Per-user and project-level GitHub tokens, encrypted with the same AES-256-GCM helper as AWS credentials | Yes |
 | `applyApproval.js` | Opt-in approval gate for `terraform apply` | Yes |
 | `terraformJobs.js`, `jobQueue.js` | Dispatch of fmt, validate, plan and apply; BullMQ queue with a synchronous fallback | No |
 | `terraformLsp.js` | Language-server sessions over WebSocket | No |
@@ -61,7 +61,7 @@ The check runs before credentials are read, so a refused apply never touches sto
 
 - **Authentication and roles.** Every mutating route is behind `authMiddleware`. Project access is checked by `authoriseProject` against membership roles.
 - **Secrets at rest.** AWS secret keys and GitHub tokens are encrypted with AES-256-GCM, keyed from `ENCRYPT_KEY`. Neither is ever returned by an API. The audit log redacts body fields whose names contain password, secret, token, access or API keys, private keys, credentials, or HCL content.
-- **GitHub.** The base URL comes from configuration only, so the client cannot be pointed at other hosts. Owner, repository, branch and path inputs are validated before they reach a URL. Tokens are scrubbed from error messages. Reviews are dry-run unless the request explicitly sets `post: true`.
+- **GitHub.** The API and web hosts come from separate configuration values, so the client cannot be pointed at arbitrary hosts. Owner, repository, branch and manifest paths are validated before they reach a URL. Project writes require a saved HCL revision. Project-level PATs are preferred, with per-user PAT fallback. Tokens are scrubbed from error messages. Reviews are dry-run unless the request explicitly sets `post: true` together with project authorization.
 - **Internal endpoints.** Metrics are served on an internal port (`METRICS_PORT`, default 9464) that is not published by Compose and not proxied by nginx.
 - **Caller errors.** Malformed JSON, oversized bodies and disallowed origins return 400, 413 and 403 with a correlation ID and no parser detail.
 
@@ -79,9 +79,21 @@ Metrics and logs are always on. Tracing is enabled with `OTEL_ENABLED=true`.
 |---|---|---|
 | `APPLY_REQUIRES_APPROVAL` | `false` | Enables the approval gate for `terraform apply` |
 | `GITHUB_API_URL` | `https://api.github.com` | Override for GitHub Enterprise Server |
+| `GITHUB_WEB_URL` | `https://github.com` | Repository web host for GitHub.com or GitHub Enterprise Server |
 | `GITHUB_TIMEOUT_MS` | `15000` | Timeout for each GitHub request |
 
 `ENCRYPT_KEY` is now also required for GitHub connections, as it already was for AWS credentials. `METRICS_PORT` and `OTEL_ENABLED` are unchanged.
+
+## Deployment release metadata
+
+| Variable | Default | Purpose |
+|---|---|---|
+| `APP_VERSION` | `v0.0.4` | Semantic application release reported by health responses and the frontend |
+| `APP_ENV` | `development` | Deployment context: `development`, `testing`, `staging`, or `production` |
+| `TFGEN_VERSION` | `v0.0.4` | Docker Compose image tag for the TFGen PostgreSQL, backend, and frontend images |
+
+Docker Compose reads these values from the root `.env`. Kubernetes should set
+`APP_VERSION` and `APP_ENV` in a ConfigMap and credentials in a Secret.
 
 ## Known limitations
 

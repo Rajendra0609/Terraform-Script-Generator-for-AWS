@@ -21,6 +21,9 @@ const { runCheckov } = require('./checkov');
 const { lintNetworkRules } = require('../utils/sanitize');
 const db = require('../db/connection');
 const { evaluateAllPolicies } = require('./opaEval');
+const crypto = require('crypto');
+const fs = require('fs');
+const path = require('path');
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -65,6 +68,15 @@ async function validateJob(data, logFn) {
 async function runSecurityGates(hcl, ctx) {
   const { phase, projectId, userId, planResult } = ctx;
   const checkovResult = ctx.checkovResult || await runCheckov(hcl);
+
+  if (checkovResult.scan_failed) {
+    return {
+      blocked: true,
+      blocked_by: 'security_scan',
+      message: `${phase === 'apply' ? 'Apply' : 'Plan'} blocked: security scan is unavailable (${checkovResult.message || 'Checkov failure'})`,
+      checkov: checkovResult,
+    };
+  }
 
   // ── Checkov critical gate ────────────────────────────────────────────────
   const criticalFindings = (checkovResult.findings || []).filter(f => f.severity === 'CRITICAL');
@@ -147,8 +159,19 @@ async function runSecurityGates(hcl, ctx) {
 
       return { blocked: false, checkov: checkovResult, policy_results: policyResult.results };
     } catch (policyErr) {
-      // Policy evaluation failure is non-fatal — log and continue
-      console.warn('[terraformJobs] OPA eval error (non-fatal):', policyErr.message);
+      console.error('[terraformJobs] OPA eval error:', policyErr.message);
+      const failClosed =
+        process.env.POLICY_FAIL_CLOSED !== 'false' ||
+        process.env.NODE_ENV === 'production';
+      if (failClosed) {
+        return {
+          blocked: true,
+          blocked_by: 'policy',
+          message: `${phase === 'apply' ? 'Apply' : 'Plan'} blocked because policy evaluation failed`,
+          policy_violations: [policyErr.message],
+          checkov: checkovResult,
+        };
+      }
     }
   }
 
@@ -181,7 +204,7 @@ async function planJob(data, logFn) {
   const networkWarnings = lintNetworkRules(data.hcl);
   const awsCredentials = await loadJobCredentials(data);
   const [planResult, checkovResult] = await Promise.all([
-    runPlan(data.hcl, logFn, awsCredentials, data.mode),
+    runPlan(data.hcl, logFn, awsCredentials, data.mode, data.jobId),
     runCheckov(data.hcl),
   ]);
 
@@ -236,22 +259,43 @@ async function applyJob(data, logFn) {
     };
   }
 
-  // SECURITY FIX (critical — "governance/security-scan gate is a structural
-  // no-op ... wrong execution order"): applyJob() used to call runApply()
-  // directly with NO checkov scan and NO OPA policy evaluation at all — the
-  // gate that blocks a plan on CRITICAL findings or a blocking policy only
-  // existed in planJob(), a completely separate, non-mutating code path a
-  // caller could simply skip. A user with `deployer` role and saved AWS
-  // credentials could apply arbitrary insecure infrastructure (open SSH to
-  // 0.0.0.0/0, unencrypted storage, anything) with zero governance checks,
-  // as long as they called /apply instead of /plan first.
-  //
-  // Fix: run a dry-run plan first — exactly what `terraform apply` does
-  // internally anyway when not given a saved plan file — and gate on ITS
-  // checkov + OPA results before ever calling runApply(). This mirrors
-  // planJob()'s gate exactly (same shared runSecurityGates()) rather than a
-  // parallel, divergent copy.
-  const preApplyPlan = await runPlan(data.hcl, logFn, awsCredentials, data.mode);
+  if (!data.planJobId || !UUID_RE.test(data.planJobId)) {
+    return {
+      success: false,
+      message: 'A valid plan_job_id is required before apply.',
+      resource_changes: [],
+    };
+  }
+
+  const planRowResult = await db.query(
+    `SELECT id, project_id, user_id, status, hcl_hash, plan_key, plan_hash, plan_summary
+       FROM execution_jobs
+      WHERE id = $1`,
+    [data.planJobId]
+  ).catch((err) => {
+    throw new Error(`Failed to verify saved plan: ${err.message}`);
+  });
+  const planRow = planRowResult.rows[0];
+  if (!planRow) {
+    return { success: false, message: 'Saved terraform plan was not found.', resource_changes: [] };
+  }
+  if (planRow.project_id !== data.projectId || planRow.user_id !== data.userId) {
+    return { success: false, message: 'Saved terraform plan belongs to a different project or user.', resource_changes: [] };
+  }
+  if (planRow.status !== 'succeeded' || !planRow.plan_key || !planRow.plan_hash) {
+    return { success: false, message: 'The selected terraform plan is not a successful, reusable plan.', resource_changes: [] };
+  }
+  const hclHash = crypto.createHash('sha256').update(String(data.hcl || ''), 'utf8').digest('hex');
+  if (planRow.hcl_hash !== hclHash) {
+    return { success: false, message: 'The HCL changed after the plan was generated. Run a new plan.', resource_changes: [] };
+  }
+  if (!fs.existsSync(planRow.plan_key)) {
+    return { success: false, message: 'Saved terraform plan artifact is missing or expired.', resource_changes: [] };
+  }
+
+  const preApplyPlan = planRow.plan_summary && typeof planRow.plan_summary === 'object'
+    ? planRow.plan_summary
+    : {};
 
   const gate = await runSecurityGates(data.hcl, {
     projectId:  data.projectId,
@@ -273,7 +317,19 @@ async function applyJob(data, logFn) {
     };
   }
 
-  const applyResult = await runApply(data.hcl, logFn, awsCredentials, data.mode);
+  const applyResult = await runApply(
+    data.hcl,
+    logFn,
+    awsCredentials,
+    data.mode,
+    planRow.plan_key,
+    planRow.plan_hash
+  );
+  if (applyResult.success) {
+    try {
+      fs.rmSync(path.dirname(planRow.plan_key), { recursive: true, force: true });
+    } catch (_) { /* best-effort plan artifact cleanup */ }
+  }
   return { ...applyResult, checkov: gate.checkov, policy_results: gate.policy_results };
 }
 
@@ -309,7 +365,11 @@ async function dispatchAndPersist(data, logFn) {
 
   if (jobId) {
     await db.query(
-      "UPDATE execution_jobs SET status = 'running', started_at = NOW() WHERE id = $1",
+      `UPDATE execution_jobs
+          SET status = 'running',
+              started_at = NOW(),
+              apply_state = CASE WHEN type = 'apply' THEN 'running' ELSE apply_state END
+        WHERE id = $1`,
       [jobId]
     ).catch((e) => console.warn('[terraformJobs] failed to mark running:', e.message));
   }
@@ -326,14 +386,29 @@ async function dispatchAndPersist(data, logFn) {
     if (jobId) {
       await db.query(
         `UPDATE execution_jobs
-            SET status = $2, plan_summary = $3, checkov_summary = $4, error = $5, finished_at = NOW()
+            SET status = $2,
+                plan_summary = $3,
+                checkov_summary = $4,
+                error = $5,
+                finished_at = NOW(),
+                plan_key = COALESCE($6, plan_key),
+                plan_hash = COALESCE($7, plan_hash),
+                apply_state = CASE WHEN type = 'apply'
+                                   THEN CASE WHEN $8 THEN 'succeeded' ELSE 'failed' END
+                                   ELSE apply_state END
           WHERE id = $1`,
         [
           jobId,
           failed ? 'failed' : 'succeeded',
-          JSON.stringify(result?.summary || {}),
+          JSON.stringify({
+            summary: result?.summary || {},
+            resource_changes: result?.resource_changes || [],
+          }),
           JSON.stringify(result?.checkov || {}),
           failed ? (result?.message || result?.error || 'Job failed') : null,
+          result?.planKey || null,
+          result?.planHash || null,
+          failed ? false : true,
         ]
       ).catch((e) => console.warn('[terraformJobs] failed to mark finished:', e.message));
 
@@ -371,7 +446,12 @@ async function dispatchAndPersist(data, logFn) {
 
     if (jobId) {
       await db.query(
-        "UPDATE execution_jobs SET status = 'failed', error = $2, finished_at = NOW() WHERE id = $1",
+        `UPDATE execution_jobs
+            SET status = 'failed',
+                error = $2,
+                finished_at = NOW(),
+                apply_state = CASE WHEN type = 'apply' THEN 'failed' ELSE apply_state END
+          WHERE id = $1`,
         [jobId, err.message]
       ).catch((e) => console.warn('[terraformJobs] failed to mark failed:', e.message));
     }

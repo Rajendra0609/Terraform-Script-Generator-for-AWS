@@ -29,7 +29,10 @@ export function AuthProvider({ children }) {
     API.post('/api/auth/refresh')
       .then(r => {
         const at = r.data.token || r.data.accessToken;
-        if (at) setToken(at);
+        if (at) {
+          API.defaults.headers.common['Authorization'] = `Bearer ${at}`;
+          setToken(at);
+        }
         return API.get('/api/auth/me');
       })
       .then(r => setUser(r.data))
@@ -58,20 +61,28 @@ export function AuthProvider({ children }) {
       API.defaults.headers.common['Authorization'] = `Bearer ${accessToken}`;
       setToken(accessToken);
     }
-    setUser(data.user);
+    if (accessToken && data.user) setUser(data.user);
   }, []);
 
+  const refreshUser = useCallback(async () => {
+    if (!token) return null;
+    const r = await API.get('/api/auth/me');
+    setUser(r.data);
+    return r.data;
+  }, [token]);
+
   const login = useCallback(async (email, password) => {
-    const res = await API.post('/api/auth/login', { email, password });
+    const normalizedEmail = String(email).trim().toLowerCase();
+    const res = await API.post('/api/auth/login', { email: normalizedEmail, password }, { timeout: 30000 });
     applySessionData(res.data);
     return res.data;
   }, [applySessionData]);
 
   const register = useCallback(async (email, password) => {
-    const res = await API.post('/api/auth/register', { email, password });
-    applySessionData(res.data);
+    const normalizedEmail = String(email).trim().toLowerCase();
+    const res = await API.post('/api/auth/register', { email: normalizedEmail, password }, { timeout: 30000 });
     return res.data;
-  }, [applySessionData]);
+  }, []);
 
   /**
    * loginWithToken — used by OAuthCallback to inject a token obtained from
@@ -84,9 +95,11 @@ export function AuthProvider({ children }) {
     try {
       const r = await API.get('/api/auth/me');
       setUser(r.data);
+      return r.data;
     } catch {
       // Token invalid — don't stay logged in
       clearSession();
+      return null;
     }
   }, []);
 
@@ -99,7 +112,7 @@ export function AuthProvider({ children }) {
   }, []);
 
   return (
-    <AuthContext.Provider value={{ user, token, loading, login, register, logout, loginWithToken, isAuthenticated: !!user }}>
+    <AuthContext.Provider value={{ user, token, loading, login, register, logout, loginWithToken, refreshUser, isAuthenticated: !!user }}>
       {children}
     </AuthContext.Provider>
   );

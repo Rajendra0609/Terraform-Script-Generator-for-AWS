@@ -12,3 +12,7 @@ CREATE TABLE IF NOT EXISTS github_connections (
   created_at      TIMESTAMP NOT NULL DEFAULT NOW(),
   updated_at      TIMESTAMP NOT NULL DEFAULT NOW()
 );
+
+INSERT INTO schema_migrations (version, filename)
+VALUES ('013', '013_github_connections.sql')
+ON CONFLICT (version) DO NOTHING;

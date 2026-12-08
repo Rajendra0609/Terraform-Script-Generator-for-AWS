@@ -317,6 +317,13 @@ router.post('/inspect', optionalAuth, (req, res) => {
   if (!state || typeof state !== 'object') {
     return res.status(400).json({ error: 'state must be the parsed JSON of your terraform.tfstate file' });
   }
+  if (Object.keys(state).length > 100_000) {
+    return res.status(413).json({ error: 'Terraform state payload is too large' });
+  }
+  if (config_resources !== undefined &&
+      (config_resources === null || !Array.isArray(config_resources))) {
+    return res.status(400).json({ error: 'config_resources must be an array' });
+  }
   try {
     const parsed = parseTfState(state);
     const drift  = computeDrift(parsed.resources, config_resources || []);
@@ -354,7 +361,7 @@ router.post('/inspect', optionalAuth, (req, res) => {
     });
   } catch (e) {
     console.error('[state] parse error:', e.message);
-    res.status(400).json({ error: `Failed to parse tfstate: ${e.message}` });
+    res.status(400).json({ error: 'Failed to parse tfstate: invalid state structure' });
   }
 });
 

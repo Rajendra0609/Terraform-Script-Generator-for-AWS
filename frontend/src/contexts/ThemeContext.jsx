@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useEffect } from 'react';
+import React, { createContext, useContext, useEffect, useState } from 'react';
 
 const ThemeContext = createContext();
 
@@ -36,15 +36,59 @@ const LIGHT_THEME = {
   catAdmin:    '#6D28D9',
 };
 
-export function ThemeProvider({ children }) {
-  useEffect(() => {
-    document.documentElement.setAttribute('data-theme', 'light');
-    localStorage.setItem('tfgen.theme', 'light');
-  }, []);
+const DARK_THEME = {
+  bg:          '#0B1220',
+  bg2:         '#111827',
+  bg3:         '#1F2937',
+  bg4:         '#263244',
+  bd:          '#334155',
+  bd2:         '#475569',
+  fg:          '#E5EEF8',
+  fg2:         '#BCC8D8',
+  fg3:         '#8795A8',
+  accent:      '#34D399',
+  accentHover: '#10B981',
+  accentSoft:  '#34D39920',
+  accentBd:    '#34D39955',
+  ok:          '#34D399',
+  okBg:        '#34D39912',
+  err:         '#FB7185',
+  errBg:       '#FB718512',
+  warn:        '#FBBF24',
+  warnBg:      '#FBBF2412',
+  info:        '#60A5FA',
+  infoBg:      '#60A5FA12',
+  inputBg:     '#111827',
+  catCompute:  '#818CF8',
+  catStorage:  '#34D399',
+  catNetwork:  '#38BDF8',
+  catDatabase: '#A78BFA',
+  catSecurity: '#F87171',
+  catMonitor:  '#4ADE80',
+  catContain:  '#22D3EE',
+  catCICD:     '#F59E0B',
+  catAdmin:    '#A78BFA',
+};
 
-  const isDark = false;
-  const toggle = () => {};
-  const c = LIGHT_THEME;
+export function ThemeProvider({ children }) {
+  const [isDark, setIsDark] = useState(() => {
+    try {
+      return localStorage.getItem('tfgen.theme') === 'dark';
+    } catch {
+      return false;
+    }
+  });
+
+  useEffect(() => {
+    const themeName = isDark ? 'dark' : 'light';
+    document.documentElement.setAttribute('data-theme', themeName);
+    try {
+      localStorage.setItem('tfgen.theme', themeName);
+    } catch {}
+  }, [isDark]);
+
+  const toggle = () => setIsDark(value => !value);
+  const c = isDark ? DARK_THEME : LIGHT_THEME;
 
   return (
     <ThemeContext.Provider value={{ isDark, toggle, c }}>

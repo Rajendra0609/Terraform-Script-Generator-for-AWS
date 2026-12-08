@@ -24,6 +24,7 @@ const { audit, attachAuditResponseHook } = require('../middleware/audit');
 
 const UUID_RE    = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const VALID_ROLES = Object.keys(ROLE_LEVELS);
+const ADMIN_LAST_USER_LOCK_KEY = 911412;
 
 router.use(authMiddleware, requireRole('admin'));
 // SECURITY FIX (H-01): audit() on this router's mutating routes (role
@@ -204,6 +205,7 @@ router.put('/users/:id/role', audit('admin.user.role_change'), async (req, res) 
     // and race past each other (the same TOCTOU pattern withTransaction()
     // was introduced for — see its doc comment / the C-11 fix).
     const updated = await db.withTransaction(async (client) => {
+      await client.query('SELECT pg_advisory_xact_lock($1)', [ADMIN_LAST_USER_LOCK_KEY]);
       const { rows: targetRows } = await client.query(
         'SELECT id, role FROM users WHERE id=$1 FOR UPDATE',
         [req.params.id]
@@ -223,7 +225,11 @@ router.put('/users/:id/role', audit('admin.user.role_change'), async (req, res) 
       }
 
       const { rows } = await client.query(
-        'UPDATE users SET role=$1 WHERE id=$2 RETURNING id, email, role',
+        `UPDATE users
+            SET role=$1,
+                auth_session_version=COALESCE(auth_session_version,0)+1
+          WHERE id=$2
+          RETURNING id, email, role`,
         [role, req.params.id]
       );
       await client.query(
@@ -241,6 +247,60 @@ router.put('/users/:id/role', audit('admin.user.role_change'), async (req, res) 
   }
 });
 
+// Suspend or restore an account.
+router.put('/users/:id/suspend', audit('admin.user.suspend'), async (req, res) => {
+  if (!UUID_RE.test(req.params.id)) return res.status(400).json({ error: 'Invalid user ID' });
+  if (req.params.id === req.user.id) {
+    return res.status(400).json({ error: 'You cannot suspend your own account' });
+  }
+  const { suspended } = req.body;
+  if (typeof suspended !== 'boolean') {
+    return res.status(400).json({ error: 'suspended must be a boolean' });
+  }
+
+  try {
+    const updated = await db.withTransaction(async (client) => {
+      await client.query('SELECT pg_advisory_xact_lock($1)', [ADMIN_LAST_USER_LOCK_KEY]);
+      const target = await client.query(
+        'SELECT id, role FROM users WHERE id=$1 FOR UPDATE',
+        [req.params.id]
+      );
+      if (!target.rows.length) return null;
+
+      if (target.rows[0].role === 'admin' && suspended) {
+        const count = await client.query(
+          "SELECT COUNT(*) AS admins FROM users WHERE role='admin' AND suspended_at IS NULL"
+        );
+        if (parseInt(count.rows[0].admins, 10) <= 1) {
+          const err = new Error('Cannot suspend the last active admin.');
+          err.statusCode = 409;
+          throw err;
+        }
+      }
+
+      const result = await client.query(
+        `UPDATE users
+            SET suspended_at = CASE WHEN $2 THEN NOW() ELSE NULL END,
+                auth_session_version=COALESCE(auth_session_version,0)+1
+          WHERE id=$1
+         RETURNING id, email, role, suspended_at`,
+        [req.params.id, suspended]
+      );
+      await client.query(
+        'UPDATE refresh_tokens SET revoked=true WHERE user_id=$1',
+        [req.params.id]
+      ).catch(() => {});
+      return result.rows[0] || null;
+    });
+
+    if (!updated) return res.status(404).json({ error: 'User not found' });
+    res.json(updated);
+  } catch (e) {
+    if (e.statusCode === 409) return res.status(409).json({ error: e.message });
+    handleDbError(e, res, 'Failed to update suspension status');
+  }
+});
+
 // ─── DELETE /api/admin/users/:id ──────────────────────────────────────────────
 router.delete('/users/:id', audit('admin.user.delete'), async (req, res) => {
   if (!UUID_RE.test(req.params.id)) return res.status(400).json({ error: 'Invalid user ID' });
@@ -254,6 +314,7 @@ router.delete('/users/:id', audit('admin.user.delete'), async (req, res) => {
     // route above, applied to deletion — deleting the only other admin is
     // just as capable of zeroing out the admin population as demoting them.
     const deleted = await db.withTransaction(async (client) => {
+      await client.query('SELECT pg_advisory_xact_lock($1)', [ADMIN_LAST_USER_LOCK_KEY]);
       const { rows: targetRows } = await client.query(
         'SELECT id, role FROM users WHERE id=$1 FOR UPDATE',
         [req.params.id]

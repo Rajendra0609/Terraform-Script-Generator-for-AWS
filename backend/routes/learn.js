@@ -352,7 +352,15 @@ router.get('/labs/:labId', optionalAuth, (req, res) => {
 
 router.post('/labs/progress', authMiddleware, async (req, res) => {
   const { lab_id, step_id, completed } = req.body;
-  if (!lab_id || !step_id) return res.status(400).json({ error: 'lab_id and step_id required' });
+  if (typeof lab_id !== 'string' || !lab_id || lab_id.length > 50) {
+    return res.status(400).json({ error: 'lab_id is required and must be at most 50 characters' });
+  }
+  if (!Number.isInteger(step_id) || step_id < 1 || step_id > 100) {
+    return res.status(400).json({ error: 'step_id must be an integer from 1 to 100' });
+  }
+  if (completed !== undefined && typeof completed !== 'boolean') {
+    return res.status(400).json({ error: 'completed must be a boolean' });
+  }
   try {
     await db.query(
       `INSERT INTO lab_progress (user_id, lab_id, step_id, completed, updated_at)
@@ -362,8 +370,7 @@ router.post('/labs/progress', authMiddleware, async (req, res) => {
     );
     res.json({ saved: true });
   } catch (e) {
-    // Table may not exist yet — return success silently
-    res.json({ saved: false, reason: 'progress table not yet created' });
+    res.status(503).json({ error: 'Lab progress storage is unavailable. Run database migrations and retry.' });
   }
 });
 

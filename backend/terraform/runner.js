@@ -19,7 +19,7 @@ const { exec, spawn } = require('child_process');
 const fs   = require('fs');
 const path = require('path');
 const os   = require('os');
-const { randomUUID: uuidv4 } = require('crypto'); // built-in; replaces ESM-only 'uuid' pkg
+const { randomUUID: uuidv4, createHash } = require('crypto');
 const { SCRATCH_MOUNT, SCRATCH_VOLUME_ARGS, ensureScratchDir } = require('../utils/dockerScratch');
 const { writeEnvFile } = require('../utils/dockerEnvFile');
 
@@ -32,7 +32,8 @@ const { writeEnvFile } = require('../utils/dockerEnvFile');
 // See utils/dockerScratch.js for the full writeup and the named-volume fix.
 const WORKSPACE    = path.join(SCRATCH_MOUNT, 'terraform-workspaces');
 const PLUGIN_CACHE = path.join(SCRATCH_MOUNT, 'terraform-plugin-cache');
-[WORKSPACE, PLUGIN_CACHE].forEach(ensureScratchDir);
+const PLAN_DIR     = path.join(SCRATCH_MOUNT, 'terraform-plans');
+[WORKSPACE, PLUGIN_CACHE, PLAN_DIR].forEach(ensureScratchDir);
 
 // BUG-011 fix: pin the Terraform image by immutable digest so that the binary
 // cannot change silently between server restarts.
@@ -475,12 +476,16 @@ async function runValidate(hcl, logFn, mode = 'auto') {
 }
 
 // ─── terraform plan ───────────────────────────────────────────────────────────
-async function runPlan(hcl, logFn, awsCredentials = null, mode = 'auto') {
+async function runPlan(hcl, logFn, awsCredentials = null, mode = 'auto', planJobId = null) {
   const resolvedMode = resolveMode(mode);
   const sessionId = uuidv4();
   const workDir   = path.join(WORKSPACE, sessionId);
+  const planDir   = path.join(PLAN_DIR, planJobId || sessionId);
+  const planFile  = path.join(planDir, 'tfplan');
   ensureScratchDir(workDir);
+  ensureScratchDir(planDir);
   fs.writeFileSync(path.join(workDir, 'main.tf'), hcl, 'utf8');
+  fs.chmodSync(planDir, 0o700);
   if (!awsCredentials) writeProviderOverride(workDir, hcl);
 
   const credEnv = awsCredentials ? {
@@ -506,11 +511,25 @@ async function runPlan(hcl, logFn, awsCredentials = null, mode = 'auto') {
       if (!initRes.err) {
         if (logFn) logFn({ stream: 'info', line: '📋 Running terraform plan (local)...\n' });
         const planRes = await crossExec(
-          `cd "${workDir}" && terraform plan -no-color -refresh=false -json 2>&1`,
+          `cd "${workDir}" && terraform plan -no-color -refresh=false -out="${planFile}" -json 2>&1`,
           { timeout: 300000, env }
         );
+        if (!fs.existsSync(planFile)) {
+          cleanup(workDir);
+          return { success: false, message: 'Local terraform plan failed', runner: 'local', resource_changes: [] };
+        }
+        fs.chmodSync(planFile, 0o600);
+        const planHash = createHash('sha256').update(fs.readFileSync(planFile)).digest('hex');
         cleanup(workDir);
-        return { success: true, message: 'Plan generated (local)', runner: 'local', ...parsePlanJson(planRes.stdout) };
+        return {
+          success: true,
+          message: 'Plan generated (local)',
+          runner: 'local',
+          planJobId,
+          planKey: planFile,
+          planHash,
+          ...parsePlanJson(planRes.stdout),
+        };
       }
       if (resolvedMode === 'local') {
         cleanup(workDir);
@@ -536,12 +555,27 @@ async function runPlan(hcl, logFn, awsCredentials = null, mode = 'auto') {
         return { success: false, message: 'terraform init failed: ' + (initResult.stderr || initResult.stdout || '').slice(0, 500), raw: initResult.stderr, resource_changes: [], runner: 'docker' };
       }
       if (logFn) logFn({ stream: 'info', line: '📋 Running terraform plan (Docker)...\n' });
-      const planResult = await runInDocker(workDir, ['plan', '-no-color', '-refresh=false', '-json'], { network, timeout: 300000, extraEnv: credEnv, logFn });
-      cleanup(workDir);
-      if (planResult.code !== 0 && !planResult.stdout.includes('"type"')) {
+      const planResult = await runInDocker(
+        workDir,
+        ['plan', '-no-color', '-refresh=false', `-out=${planFile}`, '-json'],
+        { network, timeout: 300000, extraEnv: credEnv, logFn }
+      );
+      if (!fs.existsSync(planFile)) {
+        cleanup(workDir);
         return { success: false, message: 'terraform plan failed', raw: planResult.stderr, resource_changes: [], runner: 'docker' };
       }
-      return { success: true, message: 'Plan generated (Docker)', runner: 'docker', ...parsePlanJson(planResult.stdout) };
+      fs.chmodSync(planFile, 0o600);
+      const planHash = createHash('sha256').update(fs.readFileSync(planFile)).digest('hex');
+      cleanup(workDir);
+      return {
+        success: true,
+        message: 'Plan generated (Docker)',
+        runner: 'docker',
+        planJobId,
+        planKey: planFile,
+        planHash,
+        ...parsePlanJson(planResult.stdout),
+      };
     }
     if (resolvedMode === 'docker') {
       cleanup(workDir);
@@ -670,13 +704,30 @@ async function runInit(hcl, logFn, mode = 'auto') {
 // silently no-op, giving the user false confidence that something was
 // deployed. Callers MUST pass awsCredentials; this is enforced again in
 // services/terraformJobs.js before this function is ever reached.
-async function runApply(hcl, logFn, awsCredentials, mode = 'auto') {
+async function runApply(hcl, logFn, awsCredentials, mode = 'auto', planKey = null, planHash = null) {
   if (!awsCredentials || !awsCredentials.accessKeyId || !awsCredentials.secretAccessKey) {
     return {
       success: false,
       message: 'AWS credentials are required to apply. Connect an AWS account under Settings → AWS Credentials first.',
       resource_changes: [],
     };
+  }
+  if (!planKey) {
+    return { success: false, message: 'A saved terraform plan is required before apply.', resource_changes: [] };
+  }
+  const resolvedPlanKey = path.resolve(planKey);
+  const planRoot = path.resolve(PLAN_DIR);
+  if (resolvedPlanKey !== planRoot && !resolvedPlanKey.startsWith(planRoot + path.sep)) {
+    return { success: false, message: 'Invalid terraform plan artifact path.', resource_changes: [] };
+  }
+  if (!fs.existsSync(resolvedPlanKey)) {
+    return { success: false, message: 'Saved terraform plan artifact is missing or expired.', resource_changes: [] };
+  }
+  if (planHash) {
+    const actualHash = createHash('sha256').update(fs.readFileSync(resolvedPlanKey)).digest('hex');
+    if (actualHash !== planHash) {
+      return { success: false, message: 'Saved terraform plan integrity check failed.', resource_changes: [] };
+    }
   }
 
   const resolvedMode = resolveMode(mode);
@@ -712,9 +763,9 @@ async function runApply(hcl, logFn, awsCredentials, mode = 'auto') {
         }
         console.warn('[runner:apply] Local terraform init failed, trying Docker fallback');
       } else {
-        if (logFn) logFn({ stream: 'info', line: '🚀 Running terraform apply -auto-approve (local)...\n' });
+        if (logFn) logFn({ stream: 'info', line: '🚀 Running terraform apply from saved plan (local)...\n' });
         const applyRes = await crossExecStreaming(
-          `cd "${workDir}" && terraform apply -auto-approve -no-color -json 2>&1`,
+          `cd "${workDir}" && terraform apply -no-color -json "${resolvedPlanKey}" 2>&1`,
           { timeout: 600000, env },
           logFn
         );
@@ -746,8 +797,12 @@ async function runApply(hcl, logFn, awsCredentials, mode = 'auto') {
         cleanup(workDir);
         return { success: false, message: 'terraform init failed: ' + (initResult.stderr || initResult.stdout || '').slice(0, 500), raw: initResult.stderr, resource_changes: [], runner: 'docker' };
       }
-      if (logFn) logFn({ stream: 'info', line: '🚀 Running terraform apply -auto-approve (Docker)...\n' });
-      const applyResult = await runInDocker(workDir, ['apply', '-auto-approve', '-no-color', '-json'], { network: 'bridge', timeout: 600000, extraEnv: credEnv, logFn });
+      if (logFn) logFn({ stream: 'info', line: '🚀 Running terraform apply from saved plan (Docker)...\n' });
+      const applyResult = await runInDocker(
+        workDir,
+        ['apply', '-no-color', '-json', resolvedPlanKey],
+        { network: 'bridge', timeout: 600000, extraEnv: credEnv, logFn }
+      );
       cleanup(workDir);
       const parsed = parsePlanJson(applyResult.stdout);
       if (applyResult.code !== 0 && !applyResult.stdout.includes('"type"')) {

@@ -17,6 +17,8 @@ CREATE TABLE IF NOT EXISTS users (
   email                  VARCHAR(255) UNIQUE NOT NULL,
   password_hash          TEXT NOT NULL,
   role                   VARCHAR(50) DEFAULT 'user',
+  must_change_password   BOOLEAN NOT NULL DEFAULT false,
+  auth_session_version   INTEGER NOT NULL DEFAULT 0,
   -- FIX: reset_token stores the SHA-256 hash of the raw token (never plaintext).
   -- reset_token_expires_at enforces a 1-hour TTL server-side.
   reset_token            TEXT,
@@ -38,6 +40,8 @@ CREATE TABLE IF NOT EXISTS projects (
   aws_region  VARCHAR(50),
   environment VARCHAR(50) DEFAULT 'dev',
   backend_config JSONB DEFAULT '{}',
+  revision    BIGINT NOT NULL DEFAULT 1,
+  last_hcl    TEXT NOT NULL DEFAULT '',
   created_at  TIMESTAMP DEFAULT NOW(),
   updated_at  TIMESTAMP DEFAULT NOW(),
   user_id     UUID REFERENCES users(id) ON DELETE CASCADE
@@ -213,6 +217,14 @@ CREATE TABLE IF NOT EXISTS execution_jobs (
   checkov_summary JSONB DEFAULT '{}',    -- {passed, failed, findings[]}
   log_key      TEXT,                     -- S3 or local path to full log archive
   error        TEXT,
+  plan_key     TEXT,
+  plan_hash    TEXT,
+  plan_job_id  UUID REFERENCES execution_jobs(id) ON DELETE SET NULL,
+  idempotency_key TEXT,
+  correlation_id  TEXT,
+  apply_state     TEXT,
+  policy_results  JSONB DEFAULT '[]',
+  policy_blocked  BOOLEAN DEFAULT false,
   queued_at    TIMESTAMP DEFAULT NOW(),
   started_at   TIMESTAMP,
   finished_at  TIMESTAMP
@@ -230,6 +242,7 @@ CREATE TABLE IF NOT EXISTS audit_logs (
   ip          VARCHAR(45),
   meta        JSONB DEFAULT '{}',
   status_code INT,
+  correlation_id TEXT,
   created_at  TIMESTAMP DEFAULT NOW()
 );
 CREATE INDEX IF NOT EXISTS idx_audit_logs_user    ON audit_logs(user_id);

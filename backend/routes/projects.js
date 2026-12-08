@@ -63,15 +63,13 @@ async function ensureResourceColumns() {
     const present = new Set(existing.rows.map(r => r.column_name));
     for (const { col, type, def } of MIGRATE_COLS) {
       if (!present.has(col)) {
-        await db.query(
-          `ALTER TABLE resources ADD COLUMN IF NOT EXISTS ${col} ${type} DEFAULT ${def}`
-        );
+        throw new Error(`Required resources.${col} column is missing. Run database migrations.`);
       }
     }
     _resourcesColumnsReady = true;
   } catch (err) {
-    // Non-fatal: log and allow the first request to attempt a fallback below.
     console.error('[projects] ensureResourceColumns error:', err.message);
+    throw err;
   }
 }
 
@@ -80,7 +78,7 @@ async function ensureResourceColumns() {
 // re-calls this once the base tables are guaranteed to exist, so this
 // module-load-time call succeeding or not is no longer the only path to
 // _resourcesColumnsReady becoming true.
-ensureResourceColumns();
+ensureResourceColumns().catch(() => {});
 
 // ─── M-03 fix: same pattern as ensureResourceColumns(), applied to
 // project_versions ────────────────────────────────────────────────────────
@@ -121,19 +119,19 @@ async function ensureVersionColumns() {
     const present = new Set(existing.rows.map(r => r.column_name));
     for (const { col, type, def } of VERSION_MIGRATE_COLS) {
       if (!present.has(col)) {
-        const defClause = def !== null ? ` DEFAULT ${def}` : '';
-        await db.query(`ALTER TABLE project_versions ADD COLUMN IF NOT EXISTS ${col} ${type}${defClause}`);
+        throw new Error(`Required project_versions.${col} column is missing. Run database migrations.`);
       }
     }
     _versionColumnsReady = true;
   } catch (err) {
     console.error('[projects] ensureVersionColumns error:', err.message);
+    throw err;
   }
 }
 
 // Kick off the startup migration (fire-and-forget; errors are logged above).
 // BUG-STARTUP-RACE fix: see the matching note above ensureResourceColumns().
-ensureVersionColumns();
+ensureVersionColumns().catch(() => {});
 
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
@@ -270,8 +268,8 @@ router.get('/:id', authMiddleware, async (req, res) => {
 // ─── Create project ───────────────────────────────────────────────────────────
 router.post('/', authMiddleware, requireRole('user'), audit('project.create'), async (req, res) => {
   const { name, description, aws_region, environment, backend_config } = req.body;
-  if (!name || !name.trim()) return res.status(400).json({ error: 'Project name required' });
-  if (typeof name !== 'string' || name.trim().length > 255) {
+  if (typeof name !== 'string' || !name.trim()) return res.status(400).json({ error: 'Project name required' });
+  if (name.trim().length > 255) {
     return res.status(400).json({ error: 'Project name must be at most 255 characters' });
   }
   if (description !== undefined && (typeof description !== 'string' || description.length > 10_000)) {
@@ -289,9 +287,20 @@ router.post('/', authMiddleware, requireRole('user'), audit('project.create'), a
     return res.status(400).json({ error: 'backend_config must be a JSON object' });
   }
   try {
+    const safeName = name.trim().replace(/[^a-z0-9-_]/gi, '-').toLowerCase();
+    const defaultBackendConfig = {
+      type: 's3',
+      encrypt: true,
+      ...(backend_config || {}),
+      encrypt: true,
+      bucket: backend_config?.bucket || `${safeName}-terraform-state`,
+      key: backend_config?.key || `${safeName}/terraform.tfstate`,
+      region: backend_config?.region || region,
+      dynamodb_table: backend_config?.dynamodb_table || `${safeName}-terraform-locks`,
+    };
     const result = await db.query(
       'INSERT INTO projects (name, description, aws_region, environment, backend_config, user_id) VALUES ($1,$2,$3,$4,$5,$6) RETURNING *',
-      [name.trim(), description || '', region, env, JSON.stringify(backend_config || {}), req.user.id]
+      [name.trim(), description || '', region, env, JSON.stringify(defaultBackendConfig), req.user.id]
     );
     res.status(201).json(result.rows[0]);
   } catch (e) { handleDbError(e, res, 'Failed to create project'); }
@@ -301,7 +310,7 @@ router.post('/', authMiddleware, requireRole('user'), audit('project.create'), a
 router.put('/:id', authMiddleware, audit('project.update'), async (req, res) => {
   const project = await authoriseProject(req, res, ['editor', 'deployer', 'admin']);
   if (!project) return;
-  const { name, description, aws_region, environment, backend_config } = req.body;
+  const { name, description, aws_region, environment, backend_config, expected_revision } = req.body;
   // BE-07 fix: validate required fields — mirrors the validation already present on POST /
   if (name !== undefined && (typeof name !== 'string' || !name.trim())) {
     return res.status(400).json({ error: 'Project name must be a non-empty string' });
@@ -327,29 +336,75 @@ router.put('/:id', authMiddleware, audit('project.update'), async (req, res) => 
   if (backend_config !== undefined && (backend_config === null || typeof backend_config !== 'object' || Array.isArray(backend_config))) {
     return res.status(400).json({ error: 'backend_config must be a JSON object' });
   }
+  if (expected_revision !== undefined &&
+      (!Number.isInteger(expected_revision) || expected_revision < 1)) {
+    return res.status(400).json({ error: 'expected_revision must be a positive integer' });
+  }
   try {
-    // BUG-003 fix: use COALESCE so absent/undefined fields retain their current
-    // DB values instead of being overwritten with NULL by the pg driver.
-    const result = await db.query(
-      `UPDATE projects
-          SET name          = COALESCE($1, name),
-              description   = COALESCE($2, description),
-              aws_region    = COALESCE($3, aws_region),
-              environment   = COALESCE($4, environment),
-              backend_config= COALESCE($5::jsonb, backend_config),
-              updated_at    = NOW()
-        WHERE id=$6 RETURNING *`,
-      [
-        name        !== undefined ? name.trim()                         : null,
-        description !== undefined ? description                         : null,
-        aws_region  !== undefined ? aws_region                          : null,
-        environment !== undefined ? environment                         : null,
-        backend_config !== undefined ? JSON.stringify(backend_config)   : null,
-        req.params.id,
-      ]
-    );
-    res.json(result.rows[0]);
-  } catch (e) { handleDbError(e, res, 'Failed to update project'); }
+    const result = await db.withTransaction(async (client) => {
+      const locked = await client.query(
+        'SELECT revision FROM projects WHERE id=$1 FOR UPDATE',
+        [req.params.id]
+      );
+      if (!locked.rows.length) throw Object.assign(new Error('Project not found'), { statusCode: 404 });
+      const currentRevision = Number(locked.rows[0].revision || 1);
+      if (expected_revision !== undefined && currentRevision !== expected_revision) {
+        throw Object.assign(
+          new Error('Project was changed by another session. Reload and retry.'),
+          { statusCode: 409, code: 'PROJECT_REVISION_CONFLICT', currentRevision }
+        );
+      }
+
+      let normalizedBackendConfig = backend_config;
+      if (backend_config !== undefined) {
+        const updateName = name?.trim() || project.name;
+        const updateRegion = aws_region || project.aws_region;
+        const safeName = updateName.replace(/[^a-z0-9-_]/gi, '-').toLowerCase();
+        normalizedBackendConfig = {
+          type: 's3',
+          encrypt: true,
+          ...backend_config,
+          encrypt: true,
+          bucket: backend_config.bucket || `${safeName}-terraform-state`,
+          key: backend_config.key || `${safeName}/terraform.tfstate`,
+          region: backend_config.region || updateRegion,
+          dynamodb_table: backend_config.dynamodb_table || `${safeName}-terraform-locks`,
+        };
+      }
+
+      const updated = await client.query(
+        `UPDATE projects
+            SET name          = COALESCE($1, name),
+                description   = COALESCE($2, description),
+                aws_region    = COALESCE($3, aws_region),
+                environment   = COALESCE($4, environment),
+                backend_config= COALESCE($5::jsonb, backend_config),
+                revision      = revision + 1,
+                updated_at    = NOW()
+          WHERE id=$6
+        RETURNING *`,
+        [
+          name        !== undefined ? name.trim()                         : null,
+          description !== undefined ? description                         : null,
+          aws_region  !== undefined ? aws_region                          : null,
+          environment !== undefined ? environment                         : null,
+          normalizedBackendConfig !== undefined ? JSON.stringify(normalizedBackendConfig) : null,
+          req.params.id,
+        ]
+      );
+      return updated.rows[0];
+    });
+    res.json(result);
+  } catch (e) {
+    if (e.statusCode === 409) {
+      return res.status(409).json({
+        error: e.message,
+        code: e.code,
+        current_revision: e.currentRevision,
+      });
+    }
+    handleDbError(e, res, 'Failed to update project');
+  }
 });
 
 // ─── Delete project ───────────────────────────────────────────────────────────
@@ -376,7 +431,7 @@ router.post('/:id/resources', authMiddleware, audit('project.resources.save'), a
   const project = await authoriseProject(req, res, ['editor', 'deployer', 'admin']);
   if (!project) return;
 
-  const { resources, full_hcl } = req.body;
+  const { resources, full_hcl, expected_revision } = req.body;
   if (!Array.isArray(resources)) return res.status(400).json({ error: 'resources must be an array' });
   if (resources.length > 500) return res.status(400).json({ error: 'A project may contain at most 500 resources' });
   if (typeof full_hcl !== 'undefined' && typeof full_hcl !== 'string') {
@@ -384,6 +439,10 @@ router.post('/:id/resources', authMiddleware, audit('project.resources.save'), a
   }
   if (typeof full_hcl === 'string' && full_hcl.length > 2_000_000) {
     return res.status(413).json({ error: 'full_hcl payload too large (max 2 MB)' });
+  }
+  if (expected_revision !== undefined &&
+      (!Number.isInteger(expected_revision) || expected_revision < 1)) {
+    return res.status(400).json({ error: 'expected_revision must be a positive integer' });
   }
   for (const r of resources) {
     if (!r || typeof r !== 'object') return res.status(400).json({ error: 'Each resource must be a JSON object' });
@@ -410,6 +469,20 @@ router.post('/:id/resources', authMiddleware, audit('project.resources.save'), a
   const client = await db.connect();
   try {
     await client.query('BEGIN');
+    const locked = await client.query(
+      'SELECT revision FROM projects WHERE id=$1 FOR UPDATE',
+      [req.params.id]
+    );
+    if (!locked.rows.length) {
+      throw Object.assign(new Error('Project not found'), { statusCode: 404 });
+    }
+    const currentRevision = Number(locked.rows[0].revision || 1);
+    if (expected_revision !== undefined && currentRevision !== expected_revision) {
+      throw Object.assign(
+        new Error('Project was changed by another session. Reload and retry.'),
+        { statusCode: 409, code: 'PROJECT_REVISION_CONFLICT', currentRevision }
+      );
+    }
 
     // BUG-019 fix: column migration moved to ensureResourceColumns() at module
     // load time. ALTER TABLE acquires AccessExclusiveLock and must not run inside
@@ -491,7 +564,7 @@ router.post('/:id/resources', authMiddleware, audit('project.resources.save'), a
 
       const enforceJson = (v, fallback = {}) => {
         if (v === null || v === undefined) return fallback;
-        if (typeof v === 'object') return v;
+        if (typeof v === 'object' && !Array.isArray(v)) return v;
         return fallback;
       };
 
@@ -597,7 +670,10 @@ router.post('/:id/resources', authMiddleware, audit('project.resources.save'), a
         throw e;
       }
     }
-    await client.query('UPDATE projects SET updated_at=NOW() WHERE id=$1', [req.params.id]);
+    await client.query(
+      'UPDATE projects SET revision=revision+1, updated_at=NOW() WHERE id=$1',
+      [req.params.id]
+    );
 
     // Persist the full generated HCL on the project row so it can be restored
     // on next login even before the version history is loaded.
@@ -621,9 +697,16 @@ router.post('/:id/resources', authMiddleware, audit('project.resources.save'), a
     );
 
     await client.query('COMMIT');
-    res.json({ saved: true, count: resources.length });
+    res.json({ saved: true, count: resources.length, revision: currentRevision + 1 });
   } catch (e) {
     await client.query('ROLLBACK').catch(() => {});
+    if (e.statusCode === 409) {
+      return res.status(409).json({
+        error: e.message,
+        code: e.code,
+        current_revision: e.currentRevision,
+      });
+    }
     handleDbError(e, res, 'Failed to save resources');
   } finally { client.release(); }
 });
@@ -652,40 +735,86 @@ router.get('/:id/versions', authMiddleware, async (req, res) => {
 router.post('/:id/versions', authMiddleware, audit('project.version.save'), async (req, res) => {
   const project = await authoriseProject(req, res, ['editor', 'deployer', 'admin']);
   if (!project) return;
-  const { full_hcl, resource_count, cost_estimate_usd, checkov_passed, checkov_failed, change_summary } = req.body;
+  const {
+    full_hcl,
+    resource_count,
+    cost_estimate_usd,
+    checkov_passed,
+    checkov_failed,
+    change_summary,
+    expected_revision,
+  } = req.body;
   if (typeof full_hcl !== 'string' || full_hcl.length > 2_000_000) {
     return res.status(400).json({ error: 'full_hcl must be a string and at most 2 MB' });
   }
   if (typeof change_summary === 'string' && change_summary.length > 10_000) {
     return res.status(400).json({ error: 'change_summary must be at most 10,000 characters' });
   }
+  if (resource_count !== undefined &&
+      (!Number.isInteger(Number(resource_count)) || Number(resource_count) < 0 || Number(resource_count) > 500)) {
+    return res.status(400).json({ error: 'resource_count must be an integer from 0 to 500' });
+  }
+  for (const [field, value] of [
+    ['cost_estimate_usd', cost_estimate_usd],
+    ['checkov_passed', checkov_passed],
+    ['checkov_failed', checkov_failed],
+  ]) {
+    if (value !== undefined && value !== null) {
+      if (!Number.isFinite(Number(value)) || Number(value) < 0 ||
+          (field !== 'cost_estimate_usd' && !Number.isInteger(Number(value)))) {
+        return res.status(400).json({ error: `${field} must be a non-negative number` });
+      }
+    }
+  }
+  if (expected_revision !== undefined &&
+      (!Number.isInteger(expected_revision) || expected_revision < 1)) {
+    return res.status(400).json({ error: 'expected_revision must be a positive integer' });
+  }
   try {
-    // SECURITY/PERF FIX (M-03): see ensureVersionColumns() above — this used
-    // to re-run 7 ALTER TABLE ADD COLUMN IF NOT EXISTS statements on every
-    // save, each taking an ACCESS EXCLUSIVE lock even when a no-op.
     await ensureVersionColumns();
-
-    // BUG-007 fix: atomic version number assignment using INSERT...SELECT to eliminate
-    // the race condition where two concurrent saves both read the same MAX and insert
-    // duplicate version numbers. The UNIQUE constraint on (project_id, version_number)
-    // in schema.sql provides a DB-level safety net as a second line of defence.
-    const result = await db.query(
-      `INSERT INTO project_versions
-         (project_id, version_number, full_hcl, resource_count,
-          cost_estimate_usd, checkov_passed, checkov_failed, change_summary, saved_by)
-       SELECT $1,
-              COALESCE(MAX(version_number), 0) + 1,
-              $2, $3, $4, $5, $6, $7, $8
-         FROM project_versions
-        WHERE project_id = $1
-       RETURNING *`,
-      [req.params.id,
-       stripHtml(full_hcl || ''), resource_count || 0,
-       cost_estimate_usd || null, checkov_passed || 0, checkov_failed || 0,
-       change_summary || '', req.user.id]
-    );
-    res.status(201).json(result.rows[0]);
+    const result = await db.withTransaction(async (client) => {
+      const locked = await client.query(
+        'SELECT revision FROM projects WHERE id=$1 FOR UPDATE',
+        [req.params.id]
+      );
+      if (!locked.rows.length) throw Object.assign(new Error('Project not found'), { statusCode: 404 });
+      const currentRevision = Number(locked.rows[0].revision || 1);
+      if (expected_revision !== undefined && currentRevision !== expected_revision) {
+        throw Object.assign(
+          new Error('Project was changed by another session. Reload and retry.'),
+          { statusCode: 409, code: 'PROJECT_REVISION_CONFLICT', currentRevision }
+        );
+      }
+      const inserted = await client.query(
+        `INSERT INTO project_versions
+           (project_id, version_number, full_hcl, resource_count,
+            cost_estimate_usd, checkov_passed, checkov_failed, change_summary, saved_by)
+         SELECT $1,
+                COALESCE(MAX(version_number), 0) + 1,
+                $2, $3, $4, $5, $6, $7, $8
+           FROM project_versions
+          WHERE project_id = $1
+         RETURNING *`,
+        [req.params.id,
+         stripHtml(full_hcl || ''), resource_count || 0,
+         cost_estimate_usd || null, checkov_passed || 0, checkov_failed || 0,
+         change_summary || '', req.user.id]
+      );
+      await client.query(
+        'UPDATE projects SET revision=revision+1, updated_at=NOW() WHERE id=$1',
+        [req.params.id]
+      );
+      return { version: inserted.rows[0], revision: currentRevision + 1 };
+    });
+    res.status(201).json({ ...result.version, project_revision: result.revision });
   } catch (e) {
+    if (e.statusCode === 409) {
+      return res.status(409).json({
+        error: e.message,
+        code: e.code,
+        current_revision: e.currentRevision,
+      });
+    }
     // FIX: INSERT…SELECT MAX+1 is not atomic under concurrent load; two requests
     // reading the same MAX both compute the same next version number and hit the
     // UNIQUE(project_id, version_number) constraint.  Catch PG error 23505 and
@@ -718,7 +847,10 @@ router.get('/:id/versions/diff', authMiddleware, async (req, res) => {
     const parsedA = parseInt(a, 10);
     const parsedB = parseInt(b, 10);
     const map = Object.fromEntries(result.rows.map(r => [r.version_number, r.full_hcl]));
-    if (!map[parsedA] || !map[parsedB]) return res.status(404).json({ error: 'One or both versions not found' });
+    if (!Object.prototype.hasOwnProperty.call(map, parsedA) ||
+        !Object.prototype.hasOwnProperty.call(map, parsedB)) {
+      return res.status(404).json({ error: 'One or both versions not found' });
+    }
     res.json({ a: parsedA, b: parsedB, hcl_a: map[parsedA], hcl_b: map[parsedB] });
   } catch (e) { handleDbError(e, res, 'Failed to compute version diff'); }
 });

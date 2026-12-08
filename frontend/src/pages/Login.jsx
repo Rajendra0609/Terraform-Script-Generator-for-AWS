@@ -2,7 +2,7 @@ import React, { useState, useEffect, useRef, useMemo } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useAuth } from '../contexts/AuthContext';
 import API from '../api/client';
-import { APP_VERSION } from '../version';
+import { APP_VERSION, APP_ENV } from '../runtimeConfig';
 
 const FEATURES = [
   { icon: '🕸️', label: 'Visual graph builder',   sub: '186 AWS services, drag & connect' },
@@ -14,6 +14,7 @@ const FEATURES = [
 ];
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+const OAUTH_API_BASE = (process.env.REACT_APP_API_URL || '').replace(/\/+$/, '');
 
 // Minimum strength score to allow register submit (45 % = "Fair")
 const MIN_REGISTER_STRENGTH_PCT = 45;
@@ -108,6 +109,9 @@ export default function Login({ initialMode = 'login' }) {
   const [forgotSent,        setForgotSent]        = useState(false);
   const [forgotLoading,     setForgotLoading]     = useState(false);
   const [forgotError,       setForgotError]       = useState('');
+  const [registrationCompleteEmail, setRegistrationCompleteEmail] = useState('');
+  const [verificationResendLoading, setVerificationResendLoading] = useState(false);
+  const [verificationResendMessage, setVerificationResendMessage] = useState('');
 
   // ── Feature 7: terms checkbox ─────────────────────────────────────────────
   const [termsAccepted, setTermsAccepted] = useState(false);
@@ -118,6 +122,7 @@ export default function Login({ initialMode = 'login' }) {
   const { login, register } = useAuth();
   const nav      = useNavigate();
   const emailRef = useRef(null);
+  const submittingRef = useRef(false);
 
   useEffect(() => { emailRef.current?.focus(); }, [mode, forgotMode]);
 
@@ -136,6 +141,7 @@ export default function Login({ initialMode = 'login' }) {
     setConfirmPassword(''); setAuthStage('idle');
     setShowPassword(false); setShowConfirmPassword(false);
     setTermsAccepted(false);
+    setRegistrationCompleteEmail('');
   }
 
   // ── Validation ────────────────────────────────────────────────────────────
@@ -277,6 +283,7 @@ export default function Login({ initialMode = 'login' }) {
   // ── Submit ────────────────────────────────────────────────────────────────
   const submit = async (e) => {
     e.preventDefault();
+    if (submittingRef.current) return;
     setError('');
     setAuthStage('validating');
 
@@ -291,28 +298,48 @@ export default function Login({ initialMode = 'login' }) {
       return;
     }
 
+    const normalizedEmail = email.trim().toLowerCase();
+    submittingRef.current = true;
     setLoading(true);
     setAuthStage('authenticating');
 
     try {
       if (mode === 'login') {
-        await login(email, password);
+        const loginResult = await login(normalizedEmail, password);
+        setAuthStage('finishing');
+        if (loginResult?.user?.must_change_password) {
+          nav('/change-password');
+        } else {
+          nav('/dashboard');
+        }
       } else {
-        await register(email, password);
+        const registration = await register(normalizedEmail, password);
+        if (registration?.verificationRequired) {
+          setRegistrationCompleteEmail(registration.email || normalizedEmail);
+          setVerificationResendMessage('');
+          setAuthStage('idle');
+          return;
+        }
+        setAuthStage('finishing');
+        nav('/dashboard');
       }
-      setAuthStage('finishing');
-      nav('/dashboard');
     } catch (err) {
       const mapped = mapBackendErrorToFields(err);
       if (mapped) {
         setFieldErrors(prev => ({ ...prev, ...mapped }));
         setTouched({ email: true, password: true, confirmPassword: true });
       }
-      setError(err.response?.data?.error || 'Something went wrong. Please try again.');
+      const status = err.response?.status;
+      if (mode === 'register' && status === 409) {
+        setError('This email is already registered. Sign in instead or use Forgot password.');
+      } else {
+        setError(err.response?.data?.error || 'Something went wrong. Please try again.');
+      }
       setAuthStage('idle');
     } finally {
+      submittingRef.current = false;
       setLoading(false);
-      if (authStage !== 'finishing') setAuthStage('idle');
+      setAuthStage('idle');
     }
   };
 
@@ -338,6 +365,20 @@ export default function Login({ initialMode = 'login' }) {
       }
     } finally {
       setForgotLoading(false);
+    }
+  };
+
+  const resendRegistrationVerification = async () => {
+    if (!registrationCompleteEmail) return;
+    setVerificationResendLoading(true);
+    setVerificationResendMessage('');
+    try {
+      await API.post('/api/auth/resend-verification', { email: registrationCompleteEmail }, { timeout: 30000 });
+      setVerificationResendMessage('If this account needs verification, a new verification request was sent.');
+    } catch (err) {
+      setVerificationResendMessage(err.response?.data?.error || 'Could not process the verification resend request.');
+    } finally {
+      setVerificationResendLoading(false);
     }
   };
 
@@ -452,7 +493,7 @@ export default function Login({ initialMode = 'login' }) {
         <div style={{ marginTop: 48, display: 'flex', alignItems: 'center', gap: 8 }}>
           <div style={{ width: 7, height: 7, borderRadius: '50%', background: '#00A87C', boxShadow: '0 0 6px rgba(0,168,124,0.5)' }} />
           <span style={{ fontSize: 12, color: '#6B7280', fontWeight: 600 }}>
-            {APP_VERSION} — {process.env.REACT_APP_APP_ENV || 'development'} ready
+            {APP_VERSION} — {APP_ENV} ready
           </span>
         </div>
       </div>
@@ -470,7 +511,47 @@ export default function Login({ initialMode = 'login' }) {
         }}>
 
           {/* ── Feature 6: Forgot Password view ──────────────────────────── */}
-          {forgotMode ? (
+          {registrationCompleteEmail ? (
+            <div style={{ textAlign: 'center', animation: 'fadeIn 0.2s ease' }}>
+              <div style={{ fontSize: 48, marginBottom: 16 }}>📧</div>
+              <h2 style={{ margin: '0 0 8px', fontSize: 22, fontWeight: 800, color: '#111827' }}>Verify your email</h2>
+              <p style={{ margin: '0 0 20px', fontSize: 14, color: '#6B7280', lineHeight: 1.6 }}>
+                We created your account. Check <strong>{registrationCompleteEmail}</strong> for a verification link.
+                The link must be confirmed before sign-in.
+              </p>
+              {verificationResendMessage && (
+                <div role="status" style={{ ...fieldErrStyle, color: '#065F46', justifyContent: 'center', marginBottom: 12 }}>
+                  {verificationResendMessage}
+                </div>
+              )}
+              <button
+                type="button"
+                onClick={resendRegistrationVerification}
+                disabled={verificationResendLoading}
+                style={{
+                  width: '100%', padding: '11px', borderRadius: 10, border: '1px solid #D1D9E6',
+                  background: '#FFFFFF', color: '#374151', fontSize: 13, fontWeight: 700,
+                  cursor: verificationResendLoading ? 'not-allowed' : 'pointer', marginBottom: 10,
+                }}
+              >
+                {verificationResendLoading ? 'Sending…' : 'Resend verification email'}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setRegistrationCompleteEmail('');
+                  switchMode('login');
+                }}
+                style={{
+                  width: '100%', padding: '12px', borderRadius: 10, border: 'none',
+                  background: 'linear-gradient(135deg, #00A87C 0%, #2563EB 100%)',
+                  color: '#FFFFFF', fontSize: 14, fontWeight: 800, cursor: 'pointer',
+                }}
+              >
+                Back to Sign In
+              </button>
+            </div>
+          ) : forgotMode ? (
             <div style={{ animation: 'fadeIn 0.2s ease' }}>
               <button
                 onClick={() => { setForgotMode(false); setForgotSent(false); setForgotError(''); setForgotEmail(''); }}
@@ -870,7 +951,7 @@ export default function Login({ initialMode = 'login' }) {
               {/* Phase 3: OAuth / SSO buttons */}
               <div style={{ display: 'flex', flexDirection: 'column', gap: 8, marginTop: 14 }}>
                 <OAuthButton
-                  href="/api/auth/oauth/google"
+                  href={`${OAUTH_API_BASE}/api/auth/oauth/google`}
                   disabled={loading}
                   icon={
                     <svg width="18" height="18" viewBox="0 0 24 24" aria-hidden="true">
@@ -886,7 +967,7 @@ export default function Login({ initialMode = 'login' }) {
                   color="#374151"
                 />
                 <OAuthButton
-                  href="/api/auth/oauth/github"
+                  href={`${OAUTH_API_BASE}/api/auth/oauth/github`}
                   disabled={loading}
                   icon={
                     <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">

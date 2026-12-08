@@ -25,41 +25,15 @@ const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 
 // ─── Ensure notifications table ───────────────────────────────────────────────
 async function ensureTables() {
-  await db.query(`
-    CREATE TABLE IF NOT EXISTS notifications (
-      id         UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-      user_id    UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-      type       VARCHAR(100) NOT NULL,
-      title      VARCHAR(255) NOT NULL,
-      body       TEXT,
-      link       TEXT,
-      actor_id   UUID REFERENCES users(id) ON DELETE SET NULL,
-      read_at    TIMESTAMP,
-      created_at TIMESTAMP DEFAULT NOW()
-    )
-  `).catch(() => {});
-
-  await db.query(`
-    CREATE INDEX IF NOT EXISTS idx_notifications_user_unread
-      ON notifications(user_id, created_at DESC) WHERE read_at IS NULL
-  `).catch(() => {});
-
-  await db.query(`
-    CREATE TABLE IF NOT EXISTS user_preferences (
-      user_id              UUID PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
-      notify_email         BOOLEAN DEFAULT true,
-      notify_inapp         BOOLEAN DEFAULT true,
-      webhook_url          TEXT,
-      webhook_secret       TEXT,
-      notify_plan_done     BOOLEAN DEFAULT true,
-      notify_apply_done    BOOLEAN DEFAULT true,
-      notify_cr_review     BOOLEAN DEFAULT true,
-      notify_policy_fail   BOOLEAN DEFAULT true,
-      updated_at           TIMESTAMP DEFAULT NOW()
-    )
-  `).catch(() => {});
+  const { rows } = await db.query(
+    `SELECT to_regclass('notifications') AS notifications_reg,
+            to_regclass('user_preferences') AS preferences_reg`
+  );
+  if (!rows[0]?.notifications_reg || !rows[0]?.preferences_reg) {
+    throw new Error('Notification schema is missing. Run database migrations.');
+  }
 }
-ensureTables();
+ensureTables().catch(() => {});
 
 router.use(authMiddleware);
 
@@ -129,7 +103,11 @@ router.post('/read-all', async (req, res) => {
 router.delete('/:id', async (req, res) => {
   if (!UUID_RE.test(req.params.id)) return res.status(400).json({ error: 'Invalid notification ID' });
   try {
-    await db.query('DELETE FROM notifications WHERE id=$1 AND user_id=$2', [req.params.id, req.user.id]);
+    const result = await db.query(
+      'DELETE FROM notifications WHERE id=$1 AND user_id=$2 RETURNING id',
+      [req.params.id, req.user.id]
+    );
+    if (!result.rows.length) return res.status(404).json({ error: 'Notification not found' });
     res.json({ deleted: true });
   } catch (e) {
     handleDbError(e, res, 'Failed to delete notification');
@@ -171,6 +149,23 @@ router.put('/preferences', async (req, res) => {
     notify_email, notify_inapp, webhook_url,
     notify_plan_done, notify_apply_done, notify_cr_review, notify_policy_fail,
   } = req.body;
+
+  for (const [field, value] of [
+    ['notify_email', notify_email],
+    ['notify_inapp', notify_inapp],
+    ['notify_plan_done', notify_plan_done],
+    ['notify_apply_done', notify_apply_done],
+    ['notify_cr_review', notify_cr_review],
+    ['notify_policy_fail', notify_policy_fail],
+  ]) {
+    if (value !== undefined && typeof value !== 'boolean') {
+      return res.status(400).json({ error: `${field} must be a boolean` });
+    }
+  }
+  if (webhook_url !== undefined && webhook_url !== null &&
+      (typeof webhook_url !== 'string' || webhook_url.length > 2048)) {
+    return res.status(400).json({ error: 'webhook_url must be text at most 2048 characters' });
+  }
 
   try {
     const { rows } = await db.query(`
@@ -214,6 +209,7 @@ router.put('/preferences', async (req, res) => {
 const webhookTestLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
   max: 5,
+  store: require('../utils/redisRateLimitStore').createRedisRateLimitStore('tfgen:rl:webhook-test'),
   standardHeaders: true,
   legacyHeaders: false,
   keyGenerator: (req) => req.user?.id || req.ip || 'unknown',

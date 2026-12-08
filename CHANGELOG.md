@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- Added deployment release metadata: `APP_VERSION` and `APP_ENV` are validated
+  and exposed through backend health responses, OpenTelemetry, Docker Compose,
+  and runtime frontend configuration.
+- Added parameterized Docker Compose image tags and Kubernetes ConfigMap,
+  Secret, Deployment, Service, and environment examples.
+
 ## 0.0.4
 
 ### Added
@@ -23,6 +31,11 @@
 
 ### Fixed
 
+- GitHub project writes now verify the saved HCL revision, accept complete Terraform file manifests, support project-level PATs with personal fallback, and expose project-role-gated controls.
+- GitHub Enterprise now supports separate API and web URL settings.
+- Posted PR reviews require project scope and project write authorization; unsaved HCL and orphaned write failures are surfaced explicitly.
+- GitHub actions now use runtime signed-in identity, the active project ID, and an editable GitHub repository URL instead of hardcoded owner/repository values.
+- GitHub project writes are available to project owners and editor/deployer/admin project members, with both direct branch push and pull-request actions exposed in the integration panel.
 - Unit suite crashed before running any test (`process.exit` in a standalone script; a hoisted `jest.mock` referencing an uninitialised variable; ES-module sources that Jest could not parse).
 - Static security rules reported impossible `passed` counts, flagged compliant S3 configurations, matched port 8080 as port 80, and produced cross-resource false positives in security groups.
 - The backend depended on the ES-module-only `uuid` package; replaced with `crypto.randomUUID()`.

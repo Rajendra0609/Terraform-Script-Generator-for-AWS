@@ -10,6 +10,17 @@ const router = require('express').Router();
 const { optionalAuth } = require('../middleware/auth');
 const { DEFAULT_AWS_REGION } = require('../config/region');
 
+const AWS_REGION_RE = /^[a-z]{2}(?:-[a-z]+)+-\d$/;
+const ENVIRONMENT_RE = /^[a-zA-Z0-9_-]{1,32}$/;
+
+function escapeHclString(value) {
+  return String(value)
+    .replace(/\\/g, '\\\\')
+    .replace(/"/g, '\\"')
+    .replace(/\r/g, '\\r')
+    .replace(/\n/g, '\\n');
+}
+
 // ─── MULTI-ENV TFVARS ─────────────────────────────────────────────────────────
 router.post('/tfvars', optionalAuth, (req, res) => {
   const {
@@ -23,10 +34,34 @@ router.post('/tfvars', optionalAuth, (req, res) => {
   if (!Array.isArray(environments) || environments.length === 0) {
     return res.status(400).json({ error: 'environments array required' });
   }
+  if (environments.length > 20 || environments.some(env => typeof env !== 'string' || !ENVIRONMENT_RE.test(env))) {
+    return res.status(400).json({ error: 'Environments must be unique valid names with at most 32 characters' });
+  }
+  if (new Set(environments).size !== environments.length) {
+    return res.status(400).json({ error: 'Environments must be unique' });
+  }
+  if (typeof project_name !== 'string' || typeof aws_region !== 'string' || !AWS_REGION_RE.test(aws_region)) {
+    return res.status(400).json({ error: 'Valid project_name and aws_region are required' });
+  }
+  if (project_name.length > 100) {
+    return res.status(400).json({ error: 'project_name is too long' });
+  }
+  if (!custom_vars || typeof custom_vars !== 'object' || Array.isArray(custom_vars)) {
+    return res.status(400).json({ error: 'custom_vars must be a JSON object' });
+  }
+  if (!Array.isArray(variables) || variables.length > 200) {
+    return res.status(400).json({ error: 'variables must be an array of at most 200 entries' });
+  }
+  for (const variable of variables) {
+    if (!variable || typeof variable !== 'object' ||
+        typeof variable.name !== 'string' ||
+        !/^[A-Za-z_][A-Za-z0-9_-]{0,63}$/.test(variable.name)) {
+      return res.status(400).json({ error: 'Each variable must have a valid Terraform identifier' });
+    }
+  }
 
   const ENV_DEFAULTS = {
     dev:     { instance_type:'t3.micro',  db_instance_class:'db.t3.micro',  min_capacity:'1', max_capacity:'2',  multi_az:'false', deletion_protection:'false', log_retention_days:'7',   enable_debug:'true',  desired_capacity:'1' },
-    test:    { instance_type:'t3.micro',  db_instance_class:'db.t3.micro',  min_capacity:'1', max_capacity:'3',  multi_az:'false', deletion_protection:'false', log_retention_days:'3',   enable_debug:'true',  desired_capacity:'1' },
     staging: { instance_type:'t3.small',  db_instance_class:'db.t3.small',  min_capacity:'1', max_capacity:'4',  multi_az:'false', deletion_protection:'true',  log_retention_days:'14',  enable_debug:'false', desired_capacity:'2' },
     stage:   { instance_type:'t3.small',  db_instance_class:'db.t3.small',  min_capacity:'1', max_capacity:'4',  multi_az:'false', deletion_protection:'true',  log_retention_days:'14',  enable_debug:'false', desired_capacity:'2' },
     prod:    { instance_type:'t3.medium', db_instance_class:'db.t3.medium', min_capacity:'2', max_capacity:'10', multi_az:'true',  deletion_protection:'true',  log_retention_days:'90',  enable_debug:'false', desired_capacity:'2' },
@@ -52,9 +87,9 @@ router.post('/tfvars', optionalAuth, (req, res) => {
       `# ─────────────────────────────────────────────────────────────────`,
       ``,
       `# ── Project ───────────────────────────────────────────────────────`,
-      `project_name = "${safeName}"`,
-      `environment  = "${env}"`,
-      `aws_region   = "${aws_region}"`,
+      `project_name = "${escapeHclString(safeName)}"`,
+      `environment  = "${escapeHclString(env)}"`,
+      `aws_region   = "${escapeHclString(aws_region)}"`,
       ``,
       `# ── Compute ───────────────────────────────────────────────────────`,
       `instance_type    = "${merged.instance_type}"`,
@@ -170,6 +205,22 @@ router.post('/backend', optionalAuth, (req, res) => {
     enable_versioning = true,
   } = req.body;
 
+  if (typeof project_name !== 'string' || typeof aws_region !== 'string' || !AWS_REGION_RE.test(aws_region)) {
+    return res.status(400).json({ error: 'Valid project_name and aws_region are required' });
+  }
+  if (!Array.isArray(environments) || environments.length === 0 ||
+      environments.length > 20 ||
+      environments.some(env => typeof env !== 'string' || !ENVIRONMENT_RE.test(env)) ||
+      new Set(environments).size !== environments.length) {
+    return res.status(400).json({ error: 'Environments must be unique valid names with at most 32 characters' });
+  }
+  if (typeof aws_account_id !== 'string' || !/^\d{12}$/.test(aws_account_id) && aws_account_id !== 'ACCOUNT_ID') {
+    return res.status(400).json({ error: 'aws_account_id must be a 12-digit AWS account ID or ACCOUNT_ID for preview' });
+  }
+
+  const normalizedEncryption = enable_encryption === true || enable_encryption === 'true';
+  const normalizedVersioning = enable_versioning === true || enable_versioning === 'true';
+
   const safe      = project_name.replace(/[^a-z0-9-_]/gi, '-').toLowerCase();
   const bucketName = `${safe}-terraform-state`;
   const tableName  = `${safe}-terraform-locks`;
@@ -221,14 +272,14 @@ resource "aws_s3_bucket" "terraform_state" {
   }
 }
 
-${enable_versioning ? `resource "aws_s3_bucket_versioning" "terraform_state" {
+${normalizedVersioning ? `resource "aws_s3_bucket_versioning" "terraform_state" {
   bucket = aws_s3_bucket.terraform_state.id
   versioning_configuration {
     status = "Enabled"
   }
 }` : ''}
 
-${enable_encryption ? `resource "aws_s3_bucket_server_side_encryption_configuration" "terraform_state" {
+${normalizedEncryption ? `resource "aws_s3_bucket_server_side_encryption_configuration" "terraform_state" {
   bucket = aws_s3_bucket.terraform_state.id
   rule {
     apply_server_side_encryption_by_default {
@@ -246,11 +297,32 @@ resource "aws_s3_bucket_public_access_block" "terraform_state" {
   restrict_public_buckets = true
 }
 
+resource "aws_s3_bucket_lifecycle_configuration" "terraform_state" {
+  bucket = aws_s3_bucket.terraform_state.id
+
+  rule {
+    id     = "abort-incomplete-multipart-uploads"
+    status = "Enabled"
+
+    abort_incomplete_multipart_upload {
+      days_after_initiation = 7
+    }
+  }
+}
+
 # ── DynamoDB Locking Table ────────────────────────────────────────────────────
 resource "aws_dynamodb_table" "terraform_locks" {
   name         = "${tableName}"
   billing_mode = "PAY_PER_REQUEST"
   hash_key     = "LockID"
+
+  point_in_time_recovery {
+    enabled = true
+  }
+
+  server_side_encryption {
+    enabled = true
+  }
 
   attribute {
     name = "LockID"

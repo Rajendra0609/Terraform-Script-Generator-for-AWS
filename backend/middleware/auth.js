@@ -1,5 +1,6 @@
 'use strict';
 const jwt = require('jsonwebtoken');
+const db = require('../db/connection');
 
 // SECURITY FIX (critical — C-09, authentication bypass): this module used to
 // fall back to hardcoded, publicly-known secret strings
@@ -69,7 +70,12 @@ const ROLE_LEVELS = { viewer: 0, user: 1, editor: 2, deployer: 3, admin: 4 };
 
 function signAccessToken(payload) {
   return jwt.sign(
-    { id: payload.id, email: payload.email, role: payload.role },
+    {
+      id: payload.id,
+      email: payload.email,
+      role: payload.role,
+      auth_session_version: parseInt(payload.auth_session_version ?? 0, 10),
+    },
     JWT_SECRET,
     { expiresIn: ACCESS_EXPIRY }
   );
@@ -77,7 +83,10 @@ function signAccessToken(payload) {
 
 function signRefreshToken(payload) {
   return jwt.sign(
-    { id: payload.id },
+    {
+      id: payload.id,
+      auth_session_version: parseInt(payload.auth_session_version ?? 0, 10),
+    },
     JWT_REFRESH_SECRET,
     { expiresIn: REFRESH_EXPIRY }
   );
@@ -102,33 +111,141 @@ function verifyAccessToken(token) {
   // signed with HS256 (see signAccessToken() above), so that's the only
   // algorithm ever accepted.
   const payload = jwt.verify(token, JWT_SECRET, { algorithms: ['HS256'] });
-  return { id: payload.id, email: payload.email, role: payload.role || 'user' };
+  return {
+    id: payload.id,
+    email: payload.email,
+    role: payload.role || 'user',
+    authSessionVersion: parseInt(payload.auth_session_version ?? 0, 10),
+  };
+}
+
+async function getCurrentUser(id) {
+  const { rows } = await db.query(
+    `SELECT id, email, role, email_verified, suspended_at, must_change_password,
+            COALESCE((to_jsonb(users)->>'auth_session_version')::integer, 0) AS auth_session_version
+       FROM users
+      WHERE id=$1`,
+    [id]
+  );
+  return rows[0] || null;
 }
 
 /** Require a valid JWT access token. Attaches req.user on success. */
-function authMiddleware(req, res, next) {
+async function authMiddleware(req, res, next) {
   const header = req.headers.authorization;
   if (!header || !header.startsWith('Bearer ')) {
     return res.status(401).json({ error: 'Authentication required' });
   }
   const token = header.slice(7);
+  let payload;
   try {
-    req.user = verifyAccessToken(token);
-    next();
+    payload = verifyAccessToken(token);
   } catch (e) {
     const msg = e.name === 'TokenExpiredError' ? 'Token expired — please refresh' : 'Invalid or expired token';
     return res.status(401).json({ error: msg, code: e.name });
   }
+  let user;
+  try {
+    user = await getCurrentUser(payload.id);
+  } catch (e) {
+    console.error('[auth] failed to revalidate account:', e.message);
+    return res.status(500).json({ error: 'Authentication database unavailable', code: 'AUTH_DB_ERROR' });
+  }
+  if (!user) {
+    return res.status(401).json({ error: 'Account no longer exists', code: 'ACCOUNT_NOT_FOUND' });
+  }
+  if (user.suspended_at) {
+    return res.status(403).json({ error: 'This account has been suspended', code: 'ACCOUNT_SUSPENDED' });
+  }
+  if (parseInt(user.auth_session_version, 10) !== payload.authSessionVersion) {
+    return res.status(401).json({ error: 'Session expired — please sign in again', code: 'SESSION_VERSION_MISMATCH' });
+  }
+  if (!user.email_verified) {
+    return res.status(403).json({ error: 'Email verification required', code: 'EMAIL_NOT_VERIFIED' });
+  }
+  if (user.must_change_password) {
+    return res.status(403).json({
+      error: 'Password change required before continuing.',
+      code: 'PASSWORD_CHANGE_REQUIRED',
+      must_change_password: true,
+    });
+  }
+  req.user = {
+    id: user.id,
+    email: user.email,
+    role: user.role,
+    email_verified: !!user.email_verified,
+    must_change_password: !!user.must_change_password,
+    authSessionVersion: parseInt(user.auth_session_version, 10),
+  };
+  next();
 }
 
 /** Optional auth — attaches user if token present, but does not block unauthenticated requests. */
-function optionalAuth(req, res, next) {
+async function optionalAuth(req, res, next) {
   const header = req.headers.authorization;
   if (!header || !header.startsWith('Bearer ')) return next();
   const token = header.slice(7);
   try {
-    req.user = verifyAccessToken(token);
-  } catch (_) { /* ignore */ }
+    const payload = verifyAccessToken(token);
+    const user = await getCurrentUser(payload.id);
+    if (!user) return next();
+    if (
+      !user.suspended_at
+      && !!user.email_verified
+      && !user.must_change_password
+      && parseInt(user.auth_session_version, 10) === payload.authSessionVersion
+    ) {
+      req.user = {
+        id: user.id,
+        email: user.email,
+        role: user.role,
+        email_verified: true,
+        must_change_password: !!user.must_change_password,
+        authSessionVersion: parseInt(user.auth_session_version, 10),
+      };
+    }
+  } catch (_) { /* invalid/expired optional tokens are ignored */ }
+  next();
+}
+
+async function authMiddlewareAllowUnverified(req, res, next) {
+  const header = req.headers.authorization;
+  if (!header || !header.startsWith('Bearer ')) {
+    return res.status(401).json({ error: 'Authentication required' });
+  }
+  const token = header.slice(7);
+  let payload;
+  try {
+    payload = verifyAccessToken(token);
+  } catch (e) {
+    const msg = e.name === 'TokenExpiredError' ? 'Token expired — please refresh' : 'Invalid or expired token';
+    return res.status(401).json({ error: msg, code: e.name });
+  }
+  let user;
+  try {
+    user = await getCurrentUser(payload.id);
+  } catch (e) {
+    console.error('[auth] failed to revalidate account:', e.message);
+    return res.status(500).json({ error: 'Authentication database unavailable', code: 'AUTH_DB_ERROR' });
+  }
+  if (!user) {
+    return res.status(401).json({ error: 'Account no longer exists', code: 'ACCOUNT_NOT_FOUND' });
+  }
+  if (user.suspended_at) {
+    return res.status(403).json({ error: 'This account has been suspended', code: 'ACCOUNT_SUSPENDED' });
+  }
+  if (parseInt(user.auth_session_version, 10) !== payload.authSessionVersion) {
+    return res.status(401).json({ error: 'Session expired — please sign in again', code: 'SESSION_VERSION_MISMATCH' });
+  }
+  req.user = {
+    id: user.id,
+    email: user.email,
+    role: user.role,
+    email_verified: !!user.email_verified,
+    must_change_password: !!user.must_change_password,
+    authSessionVersion: parseInt(user.auth_session_version, 10),
+  };
   next();
 }
 
@@ -154,6 +271,7 @@ function requireRole(minRole) {
 
 module.exports = {
   authMiddleware,
+  authMiddlewareAllowUnverified,
   optionalAuth,
   requireRole,
   verifyAccessToken,

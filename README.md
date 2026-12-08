@@ -60,6 +60,15 @@ Every resource you add is instantly translated into clean, formatted Terraform H
 
 Export your Terraform to a ZIP with GitHub Actions or GitLab CI pipeline files ready to go. One click and your infra is in version control.
 
+### GitHub project writes
+
+- Project owners and system admins can save a project-level GitHub PAT. The token is encrypted and used for the shared project connection.
+- Editor, deployer, owner, and system-admin project roles can push saved Terraform files or open a pull request.
+- Viewer members are read-only and cannot push or post pull-request reviews.
+- When no project-level PAT is configured, TFGen falls back to the signed-in user's personal GitHub PAT.
+- GitHub branch pushes require a saved HCL revision. Unsaved Builder changes are rejected before GitHub is called.
+- Set `GITHUB_API_URL` and `GITHUB_WEB_URL` separately for GitHub Enterprise Server.
+
 ### 5. Learn While You Build
 
 Every resource has a **Learn tab** that explains what it does, why it exists, what each field means, and how it connects to other resources — all in plain English.
@@ -314,6 +323,16 @@ npm start       # CRA dev server — opens http://localhost:3000
 
 Open **http://localhost:3000** and sign in. Use **"Try with demo credentials"** to log in instantly without creating an account.
 
+The deployment also creates a default administrator:
+
+- Email: `admin@tfgen.io`
+- Temporary password: `Admin@1234`
+
+The first successful login opens a password-change screen and blocks protected
+pages until the temporary password is replaced. Apply migration
+`database/020_default_admin_password_change.sql` with `node migrate.js` before
+using an existing database.
+
 ---
 
 ### Alternative: Docker (one command)
@@ -330,6 +349,38 @@ order, applies schema + seed automatically, and publishes only the frontend
 port to the host — Postgres, Redis, and the backend API are reachable only
 over the internal Compose network (see `docker-compose.yml` for the
 reasoning). No manual DB setup needed.
+
+Set `TFGEN_VERSION`, `APP_VERSION`, and `APP_ENV` in `.env` to control the
+Docker image tag and deployment metadata together:
+
+```bash
+TFGEN_VERSION=v0.0.1
+APP_VERSION=v0.0.1
+APP_ENV=testing
+```
+
+The backend exposes this metadata from `/api/health`, `/api/health/live`, and
+`/api/health/ready`; the frontend reads the same values at runtime.
+
+### Kubernetes
+
+The `k8s/` directory provides testing, staging, and production ConfigMap
+examples, a Secret template, and backend/frontend Deployments and Services.
+Use the ConfigMap for `APP_ENV` and `APP_VERSION`, and use the Secret only
+for credentials and API keys:
+
+```bash
+kubectl apply -f k8s/namespace.yaml
+kubectl apply -f k8s/configmap-testing.yaml
+kubectl apply -f k8s/secret.example.yaml
+kubectl apply -f k8s/backend-deployment.yaml
+kubectl apply -f k8s/frontend-deployment.yaml
+kubectl apply -f k8s/services.yaml
+```
+
+Replace the Secret placeholders before deployment. See
+[`k8s/README.md`](k8s/README.md) for staging and production setup and release
+updates.
 
 ---
 

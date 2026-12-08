@@ -30,50 +30,15 @@ const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 
 // ─── Ensure tables exist ──────────────────────────────────────────────────────
 async function ensureTables() {
-  await db.query(`
-    CREATE TABLE IF NOT EXISTS change_requests (
-      id          UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-      project_id  UUID REFERENCES projects(id) ON DELETE CASCADE,
-      version_id  UUID REFERENCES project_versions(id) ON DELETE CASCADE,
-      author_id   UUID REFERENCES users(id) ON DELETE SET NULL,
-      title       VARCHAR(255),
-      description TEXT,
-      status      VARCHAR(50) DEFAULT 'open',
-      approved_by UUID REFERENCES users(id) ON DELETE SET NULL,
-      approved_at TIMESTAMP,
-      rejected_by UUID REFERENCES users(id) ON DELETE SET NULL,
-      rejected_at TIMESTAMP,
-      reject_reason TEXT,
-      merged_at   TIMESTAMP,
-      created_at  TIMESTAMP DEFAULT NOW(),
-      updated_at  TIMESTAMP DEFAULT NOW()
-    )
-  `).catch(() => {});
-
-  await db.query(`
-    CREATE TABLE IF NOT EXISTS change_request_comments (
-      id                UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-      change_request_id UUID REFERENCES change_requests(id) ON DELETE CASCADE,
-      author_id         UUID REFERENCES users(id) ON DELETE SET NULL,
-      body              TEXT NOT NULL,
-      created_at        TIMESTAMP DEFAULT NOW()
-    )
-  `).catch(() => {});
-
-  await db.query(`
-    CREATE INDEX IF NOT EXISTS idx_cr_project ON change_requests(project_id, created_at DESC)
-  `).catch(() => {});
-  await db.query(`
-    CREATE INDEX IF NOT EXISTS idx_cr_author ON change_requests(author_id)
-  `).catch(() => {});
-  await db.query(`
-    CREATE INDEX IF NOT EXISTS idx_cr_status ON change_requests(status)
-  `).catch(() => {});
-  await db.query(`
-    CREATE INDEX IF NOT EXISTS idx_cr_comments ON change_request_comments(change_request_id, created_at)
-  `).catch(() => {});
+  const { rows } = await db.query(
+    `SELECT to_regclass('change_requests') AS change_requests_reg,
+            to_regclass('change_request_comments') AS comments_reg`
+  );
+  if (!rows[0]?.change_requests_reg || !rows[0]?.comments_reg) {
+    throw new Error('Change-request schema is missing. Run database migrations.');
+  }
 }
-ensureTables();
+ensureTables().catch(() => {});
 
 router.use(authMiddleware);
 // SECURITY FIX (H-01): audit() calls below were a silent no-op without this —
@@ -320,6 +285,9 @@ router.post('/:id/reject', audit('change_request.reject'), async (req, res) => {
   const crId = req.params.id;
 
   const { reason } = req.body;
+  if (reason !== undefined && (typeof reason !== 'string' || reason.length > 10_000)) {
+    return res.status(400).json({ error: 'Reason must be text at most 10,000 characters' });
+  }
 
   try {
     const cr = await loadCR(crId);

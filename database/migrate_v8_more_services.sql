@@ -267,6 +267,26 @@ INSERT INTO templates (service_type, label, category, icon, schema_def, template
   key_name      = "{{key_name}}"
   ebs_optimized = {{ebs_optimized}}
 
+  metadata_options {
+    http_tokens            = "required"
+    http_endpoint          = "enabled"
+    instance_metadata_tags = "enabled"
+  }
+
+  network_interfaces {
+    associate_public_ip_address = false
+  }
+
+  user_data = base64encode(<<-EOF
+#!/bin/bash
+set -euo pipefail
+if command -v dnf >/dev/null 2>&1; then dnf install -y nginx; elif command -v yum >/dev/null 2>&1; then yum install -y nginx; else apt-get update -y && apt-get install -y nginx; fi
+mkdir -p /usr/share/nginx/html
+printf "ok\\n" >/usr/share/nginx/html/health
+systemctl enable --now nginx || service nginx start
+EOF
+)
+
   block_device_mappings {
     device_name = "/dev/xvda"
     ebs {

@@ -15,7 +15,7 @@ import sanitizeHcl from '../utils/sanitizeHcl';
 import { useToast, ToastContainer } from '../components/Toast';
 import { useTheme } from '../contexts/ThemeContext';
 import { projectsAPI, templatesAPI, terraformAPI, jobsAPI } from '../api/client';
-import { generateHCL, buildFullHCL, buildSplitHCL, detectSecretsInHcl } from '../engine/templateEngine';
+import { generateHCL, buildFullHCL, buildSplitHCL, detectSecretsInHcl, sanitizeHclIdentifier } from '../engine/templateEngine';
 import { getAwsRegionLabel, DEFAULT_AWS_REGION } from '../utils/awsRegions';
 import { applyWiringToAll } from '../utils/dependencyWiring';
 import { ApplyStatusPanel } from '../components/ApplyStatusPanel';
@@ -48,6 +48,51 @@ const CAT_COLOR = {
   'App Integration':'#0D9488',
   'Machine Learning':'#DB2777',
 };
+
+function mergeProductionPolicyDefaults(service, config = {}) {
+  const policy = service?.production_policy && typeof service.production_policy === 'object'
+    ? service.production_policy
+    : {};
+  const secureConfig = { ...config };
+  const setIfAbsent = (key, value) => {
+    if (secureConfig[key] === undefined || secureConfig[key] === null || secureConfig[key] === '') {
+      secureConfig[key] = value;
+    }
+  };
+
+  if (policy.associate_public_ip_address === false) setIfAbsent('associate_public_ip_address', 'false');
+  if (policy.http_tokens === 'required') setIfAbsent('http_tokens', 'required');
+  if (policy.monitoring === true) setIfAbsent('monitoring', 'true');
+  if (policy.encrypted === true) setIfAbsent('encrypted', 'true');
+  if (policy.multi_az === true) setIfAbsent('multi_az', 'true');
+  if (policy.publicly_accessible === false) setIfAbsent('publicly_accessible', 'false');
+  if (policy.deletion_protection === true) setIfAbsent('deletion_protection', 'true');
+  if (policy.backup_retention) setIfAbsent('backup_retention_period', String(policy.backup_retention));
+  if (policy.storage_encrypted === true) setIfAbsent('storage_encrypted', 'true');
+  if (policy.public_access === false) setIfAbsent('block_public_acls', 'true');
+  if (policy.versioning === true) setIfAbsent('versioning', 'Enabled');
+  if (policy.lifecycle === true) setIfAbsent('lifecycle_days', '90');
+  if (policy.retention_days) setIfAbsent('retention_days', String(policy.retention_days));
+  if (policy.private_network === true) setIfAbsent('assign_public_ip', 'false');
+  if (policy.private_network === true) setIfAbsent('publicly_accessible', 'false');
+  if (policy.tls_only === true) setIfAbsent('tls_only', 'true');
+  if (policy.pitr === true) setIfAbsent('pitr_enabled', 'true');
+  if (policy.rotation === true) setIfAbsent('enable_key_rotation', 'true');
+  if (policy.tls === true) setIfAbsent('tls_enabled', 'true');
+  if (policy.logging === true) setIfAbsent('logging_enabled', 'true');
+  if (policy.container_insights === true) setIfAbsent('container_insights', 'enabled');
+  if (policy.endpoint_private === true) setIfAbsent('endpoint_public_access', 'false');
+  if (policy.secrets_encryption === true) setIfAbsent('enable_secrets_encryption', 'true');
+  if (policy.control_plane_logs === true) setIfAbsent('enabled_cluster_log_types', 'api,audit,authenticator,controllerManager,scheduler');
+  if (policy.image_scanning === true) setIfAbsent('scan_on_push', 'true');
+  if (policy.immutable === true) setIfAbsent('image_tag_mutability', 'IMMUTABLE');
+  if (policy.log_validation === true) setIfAbsent('enable_log_file_validation', 'true');
+  if (policy.multi_region === true) setIfAbsent('is_multi_region_trail', 'true');
+  if (policy.at_rest_encryption === true) setIfAbsent('at_rest_encryption_enabled', 'true');
+  if (policy.transit_encryption === true) setIfAbsent('transit_encryption_enabled', 'true');
+  if (policy.automatic_failover === true) setIfAbsent('automatic_failover_enabled', 'true');
+  return secureConfig;
+}
 
 // --- Compact icon button -----------------------------------------------------
 function IconBtn({ onClick, disabled, title, children, variant = 'default', c }) {
@@ -401,6 +446,7 @@ export default function Builder() {
   const [costEstimate, setCostEstimate]   = useState(null);
   const [logLines, setLogLines]           = useState([]);
   const [planDiff, setPlanDiff]           = useState(null);
+  const [planJobId, setPlanJobId]         = useState(null);
   const [applyResult, setApplyResult]     = useState(null); // tracks last apply outcome
   const [policyResults, setPolicyResults] = useState(null);  // Phase 2: OPA policy eval results
   const [versions]                        = useState([]);    // Phase 2: CR version list
@@ -416,6 +462,10 @@ export default function Builder() {
   const [lastSaved, setLastSaved]         = useState(null);
   const wsRef = useRef(null);
   const mountedRef = useRef(true);
+
+  useEffect(() => {
+    setPlanJobId(null);
+  }, [fullHCL]);
 
   // -- WebSocket teardown on unmount (FE-02) ------------------------------------
   useEffect(() => {
@@ -480,6 +530,16 @@ export default function Builder() {
         : (r.data.backend_config || {});
       setVariables(backendConfig.variables && typeof backendConfig.variables === 'object' ? backendConfig.variables : {});
       setOutputs(backendConfig.outputs && typeof backendConfig.outputs === 'object' ? backendConfig.outputs : {});
+      let restoredHcl = null;
+      try {
+        const rawRestore = sessionStorage.getItem(`tfgen.restore.${projectId}`);
+        if (rawRestore) {
+          const restore = JSON.parse(rawRestore);
+          if (typeof restore?.hcl === 'string') restoredHcl = sanitizeHcl(restore.hcl);
+          sessionStorage.removeItem(`tfgen.restore.${projectId}`);
+        }
+      } catch (_) {}
+
       if (r.data.resources?.length) {
         const mapped = r.data.resources.map(res => {
           // Parse config/variables/outputs/lifecycle_config if they came back as strings from DB
@@ -489,6 +549,9 @@ export default function Builder() {
             }
             return val || fallback;
           };
+          const svc = services.find(s => s.service_type === res.service_type);
+          const loadedConfig = parseIfString(res.config, {});
+          const secureConfig = mergeProductionPolicyDefaults(svc, loadedConfig);
           return {
             _id: Math.random().toString(36).slice(2),
             service_type: res.service_type,
@@ -497,7 +560,7 @@ export default function Builder() {
             template_body: services.find(s => s.service_type === res.service_type)?.template_body || '',
             module_body: services.find(s => s.service_type === res.service_type)?.module_body || null,
             category: services.find(s => s.service_type === res.service_type)?.category || '',
-            config: parseIfString(res.config, {}), is_module: res.is_module || false,
+            config: secureConfig, is_module: res.is_module || false,
             hcl_output: sanitizeHcl(res.hcl_output || ''),
             variables: parseIfString(res.variables, {}),
             outputs: parseIfString(res.outputs, {}),
@@ -509,10 +572,11 @@ export default function Builder() {
           };
         });
         setResources(mapped);
+        if (restoredHcl) setFullHCL(restoredHcl);
       } else if (r.data.last_hcl) {
         // No resources in DB but a saved full_hcl exists (e.g. from a prior
         // partial save or direct HCL paste). Restore it so the editor is not blank.
-        setFullHCL(sanitizeHcl(r.data.last_hcl));
+        setFullHCL(restoredHcl || sanitizeHcl(r.data.last_hcl));
       }
     }).catch(() => showRef.current('Project not found', 'error'));
   }, [projectId, services, user?.id]);
@@ -568,7 +632,7 @@ export default function Builder() {
       const svc = services.find(s => s.service_type === pr.service_type);
       const defaults = {};
       (svc?.schema_def || []).forEach(f => { defaults[f.id] = f.default || ''; });
-      const config = { ...defaults, ...(pr.config || {}) };
+      const config = mergeProductionPolicyDefaults(svc, { ...defaults, ...(pr.config || {}) });
       // Presets are authored against an example region (ap-south-1). Rewrite
       // the AZ suffix onto whichever region this project actually targets so
       // applying a preset outside that region doesn't silently emit an
@@ -597,14 +661,15 @@ export default function Builder() {
   const handleAddService = svc => {
     const defaults = {};
     (svc.schema_def || []).forEach(f => { defaults[f.id] = f.default || ''; });
+    const secureDefaults = mergeProductionPolicyDefaults(svc, defaults);
     const env = project?.environment || 'dev';
     const newRes = {
       _id: Math.random().toString(36).slice(2),
       service_type: svc.service_type, label: svc.label,
       schema_def: svc.schema_def, template_body: svc.template_body,
       module_body: svc.module_body, category: svc.category,
-      config: defaults, is_module: false,
-      hcl_output: generateHCL(svc.template_body || '', defaults, env),
+      config: secureDefaults, is_module: false,
+      hcl_output: generateHCL(svc.template_body || '', secureDefaults, env),
       wiredFrom: {}, icon: svc.icon,
     };
     const tentative = [...resources, newRes];
@@ -612,6 +677,111 @@ export default function Builder() {
     setResources(withWiring);
     setActiveIdx(withWiring.length - 1);
     setValidResult(null);
+  };
+
+  const handleCreateReferenceResource = (serviceType, overrides = {}, originFieldId = null) => {
+    const svc = services.find(s => s.service_type === serviceType);
+    if (!svc) {
+      show(`Cannot create ${serviceType}: template unavailable`, 'error');
+      return;
+    }
+    const env = project?.environment || 'dev';
+    const defaults = {};
+    (svc.schema_def || []).forEach(field => {
+      defaults[field.id] = field.default || '';
+    });
+    const config = mergeProductionPolicyDefaults(svc, { ...defaults, ...overrides });
+    if (!config.name) config.name = `${serviceType}-${resources.length + 1}`;
+    const newRes = {
+      _id: Math.random().toString(36).slice(2),
+      service_type: svc.service_type,
+      label: svc.label,
+      schema_def: svc.schema_def,
+      template_body: svc.template_body,
+      module_body: svc.module_body,
+      category: svc.category,
+      config,
+      is_module: false,
+      hcl_output: generateHCL(svc.template_body || '', config, env),
+      wiredFrom: {},
+      icon: svc.icon,
+    };
+    const tentative = [...resources, newRes];
+    let withWiring = applyWiringToAll(tentative, env);
+
+    if (originFieldId && activeIdx >= 0 && activeIdx < withWiring.length) {
+      if (serviceType === 'vpc') {
+        const target = withWiring[activeIdx];
+        const referenceName = sanitizeHclIdentifier(
+          newRes.config?.name || newRes.config?.identifier || newRes.label || newRes._id,
+          'vpc'
+        );
+        const reference = `aws_vpc.${referenceName}.id`;
+        const targetConfig = { ...(target.config || {}), vpc_id: reference };
+        const targetWiredFrom = {
+          ...(target.wiredFrom || {}),
+          vpc_id: {
+            sourceId: newRes._id,
+            sourceLabel: newRes.config?.name || newRes.label,
+            sourceType: 'vpc',
+          },
+        };
+        const targetTemplate = target.is_module ? target.module_body : target.template_body;
+        withWiring = withWiring.map((resource, index) => index === activeIdx
+          ? {
+              ...resource,
+              config: targetConfig,
+              wiredFrom: targetWiredFrom,
+              hcl_output: targetTemplate ? generateHCL(targetTemplate, targetConfig, env) : resource.hcl_output,
+            }
+          : resource);
+        setResources(withWiring);
+        setValidResult(null);
+        show(`✓ Created ${svc.label}`, 'success');
+        return;
+      }
+
+      const referenceName = sanitizeHclIdentifier(
+        newRes.config?.name || newRes.config?.identifier || newRes.label || newRes._id,
+        serviceType
+      );
+      const attribute = serviceType === 'db_subnet_group' ? 'name' : 'id';
+      const blockType = {
+        vpc: 'aws_vpc',
+        subnet: 'aws_subnet',
+        security_group: 'aws_security_group',
+        db_subnet_group: 'aws_db_subnet_group',
+      }[serviceType] || `aws_${serviceType}`;
+      const reference = `${blockType}.${referenceName}.${attribute}`;
+      const target = withWiring[activeIdx];
+      const listField = /ids$|subnet_ids|security_group_ids|security_groups|subnets/.test(originFieldId);
+      const nextValue = listField
+        ? [target.config?.[originFieldId], reference].filter(Boolean).join(', ')
+        : reference;
+      const targetConfig = { ...(target.config || {}), [originFieldId]: nextValue };
+      const targetWiredFrom = {
+        ...(target.wiredFrom || {}),
+        [originFieldId]: {
+          sourceId: newRes._id,
+          sourceLabel: newRes.config?.name || newRes.label,
+          sourceType: serviceType,
+        },
+      };
+      const targetTemplate = target.is_module ? target.module_body : target.template_body;
+      withWiring = withWiring.map((resource, index) => index === activeIdx
+        ? {
+            ...resource,
+            config: targetConfig,
+            wiredFrom: targetWiredFrom,
+            hcl_output: targetTemplate ? generateHCL(targetTemplate, targetConfig, env) : resource.hcl_output,
+          }
+        : resource);
+    }
+
+    setResources(withWiring);
+    setActiveIdx(Math.max(0, activeIdx));
+    setValidResult(null);
+    show(`✓ Created ${svc.label}`, 'success');
   };
 
   const handleConfigChange = (config, hcl) => {
@@ -754,6 +924,7 @@ export default function Builder() {
       const res = await terraformAPI.plan(sanitizeHcl(fullHCL), 'auto', projectId);
       const data = res.data;
       setValidResult(data);
+      if (data.jobId) setPlanJobId(data.jobId);
 
       // Handle both inline result (no Redis) and async 202 response
       if (data.jobId && !data.summary && !data.resource_changes) {
@@ -768,6 +939,7 @@ export default function Builder() {
             if (msg.type === 'done') {
               const r = msg.result || {};
               setValidResult(r);
+              setPlanJobId(r.planJobId || data.jobId);
               if (r.summary || r.resource_changes) setPlanDiff({ summary: r.summary, resource_changes: r.resource_changes || [] });
               if (r.checkov) setCheckovResult(r.checkov);
               show(r.success ? '✓ Plan generated' : '✗ Plan failed', r.success ? 'success' : 'error');
@@ -798,7 +970,9 @@ export default function Builder() {
       const msg = `Plan failed: ${e.response?.data?.error || e.message}`;
       show(msg, 'error');
       setValidResult({ success: false, message: msg, summary: {}, resource_changes: [] });
-    } finally { setValidLoading(false); }
+    } finally {
+      if (!planJobId) setValidLoading(false);
+    }
   };
 
   const handleSave = async () => {
@@ -831,14 +1005,33 @@ export default function Builder() {
         position:         { x: r.position_x ?? r.position?.x ?? 0, y: r.position_y ?? r.position?.y ?? 0 },
         annotations:      r.annotations || '',
       }));
-      await projectsAPI.saveResources(projectId, res, sanitizeHcl(fullHCL)); // BUG-005 fix: pass fullHCL so last_hcl includes provider/backend/variables blocks
+      const saved = await projectsAPI.saveResources(
+        projectId,
+        res,
+        sanitizeHcl(fullHCL),
+        project?.revision
+      );
+      if (saved.data?.revision !== undefined) {
+        setProject(prev => prev ? { ...prev, revision: saved.data.revision } : prev);
+      }
+      const revisionAfterResources = saved.data?.revision || project?.revision;
       const currentBackendConfig = typeof project?.backend_config === 'string'
         ? (() => { try { return JSON.parse(project.backend_config); } catch (_) { return {}; } })()
         : (project?.backend_config || {});
-      await projectsAPI.update(projectId, {
+      const updated = await projectsAPI.update(projectId, {
         backend_config: { ...currentBackendConfig, variables, outputs },
+        expected_revision: revisionAfterResources,
       });
-      await projectsAPI.saveVersion(projectId, { full_hcl: sanitizeHcl(fullHCL), resource_count: resources.length });
+      const revisionAfterUpdate = updated.data?.revision || revisionAfterResources;
+      setProject(prev => prev ? { ...prev, revision: revisionAfterUpdate } : prev);
+      const version = await projectsAPI.saveVersion(projectId, {
+        full_hcl: sanitizeHcl(fullHCL),
+        resource_count: resources.length,
+        expected_revision: revisionAfterUpdate,
+      });
+      if (version.data?.project_revision !== undefined) {
+        setProject(prev => prev ? { ...prev, revision: version.data.project_revision } : prev);
+      }
       setLastSaved(new Date());
       show('✓ Project saved', 'success');
     } catch (e) {
@@ -1136,6 +1329,7 @@ export default function Builder() {
             region={project?.aws_region || 'us-east-1'}
             onToggleModule={handleToggleModule}
             allResources={resources}
+            onCreateResource={handleCreateReferenceResource}
           />
           {/* Drag resize handle */}
           <div
@@ -1315,6 +1509,7 @@ export default function Builder() {
                           runner={project?.runner_mode || 'auto'}
                           hasCredentials={hasCredentials}
                           changeRequestId={changeRequestId}
+                        planJobId={planJobId}
                           onComplete={(result) => {
                             setApplyResult(result);
                             if (result?.success) show('✅ Apply succeeded', 'success');
@@ -1365,6 +1560,7 @@ export default function Builder() {
               const svc = services.find(s => s.service_type === svcType);
               const defaults = {};
               (svc?.schema_def || []).forEach(f => { defaults[f.id] = f.default || ''; });
+              const secureDefaults = mergeProductionPolicyDefaults(svc, defaults);
               return {
                 _id: `${svcType}-${Date.now()}-${i}`,
                 service_type: svcType,
@@ -1373,9 +1569,9 @@ export default function Builder() {
                 template_body: svc?.template_body || '',
                 module_body:   svc?.module_body   || null,
                 category:      svc?.category      || '',
-                config: defaults,
+                config: secureDefaults,
                 is_module: false,
-                hcl_output: svc ? generateHCL(svc.template_body || '', defaults, env) : '',
+                hcl_output: svc ? generateHCL(svc.template_body || '', secureDefaults, env) : '',
                 wiredFrom: {},
                 icon: svc?.icon,
               };
@@ -1413,7 +1609,14 @@ export default function Builder() {
         <TerragruntPanel c={c} project={project} resources={resources} onClose={() => setShowTerragrunt(false)} />
       )}
       {showGitHubPanel && (
-        <GitHubPanel c={c} projectId={projectId} onClose={() => setShowGitHubPanel(false)} />
+        <GitHubPanel
+          c={c}
+          projectId={projectId}
+          project={project}
+          hcl={sanitizeHcl(fullHCL)}
+          splitFiles={splitFiles}
+          onClose={() => setShowGitHubPanel(false)}
+        />
       )}
       {showModuleAnalyzer && (
         <ModuleAnalyzerPanel c={c} hcl={fullHCL} onClose={() => setShowModuleAnalyzer(false)} />

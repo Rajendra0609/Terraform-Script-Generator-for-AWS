@@ -47,8 +47,13 @@ async function authoriseProject(req, res, allowedRoles = ['viewer', 'editor', 'd
   if (!proj.rows.length) { res.status(404).json({ error: 'Project not found' }); return null; }
 
   const project = proj.rows[0];
+  // Global admins have full access to every project. This is deliberately
+  // separate from project_members role checks so it remains consistent for
+  // owner/member-only operations across routes.
+  if (req.user.role === 'admin') return { ...project, _memberRole: 'admin' };
+
   // Owner always has access
-  if (project.user_id === userId) return project;
+  if (project.user_id === userId) return { ...project, _memberRole: 'owner' };
 
   // Check project_members table
   const member = await db.query(

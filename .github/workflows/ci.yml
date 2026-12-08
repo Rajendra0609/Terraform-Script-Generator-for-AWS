@@ -16,6 +16,7 @@ on:
 
 permissions:
   contents: read
+  pull-requests: write
 
 concurrency:
   group: ci-${{ github.ref }}
@@ -46,6 +47,10 @@ jobs:
       TEST_ADMIN_DATABASE_URL: postgresql://postgres:postgres@localhost:5432/postgres
       TEST_REDIS_URL: redis://localhost:6379
       TEST_PORT: '4099'
+      LIVE_GITHUB_TOKEN: ${{ secrets.LIVE_GITHUB_TOKEN }}
+      LIVE_GITHUB_OWNER: ${{ secrets.LIVE_GITHUB_OWNER }}
+      LIVE_GITHUB_REPO: ${{ secrets.LIVE_GITHUB_REPO }}
+      LIVE_GITHUB_BASE: ${{ secrets.LIVE_GITHUB_BASE }}
     steps:
       - uses: actions/checkout@v4
 
@@ -73,6 +78,31 @@ jobs:
           PGPASSWORD: postgres
         run: psql -h localhost -U postgres -c 'CREATE DATABASE tfgen_test;'
 
+      - name: Apply database migrations
+        env:
+          PGPASSWORD: postgres
+        run: |
+          set -e
+          for file in \
+            database/schema.sql \
+            database/seed.sql \
+            database/fix_project_versions_owner.sql \
+            database/migrate.sql \
+            database/migrate_v5_columns.sql \
+            database/migrate_v6.sql \
+            database/migrate_v7.sql \
+            database/migrate_v8_more_services.sql \
+            database/migrate_v9_missing_services.sql \
+            database/010_fix_template_validation.sql \
+            database/011_phases_2_5_governance_collab_notifications.sql \
+            database/012_security_hardening_c11_c13.sql \
+            database/013_github_connections.sql \
+            database/014_aws_session_token.sql \
+            database/015_project_github_connections.sql \
+            database/016_production_controls.sql; do
+            psql -v ON_ERROR_STOP=1 -h localhost -U postgres -d tfgen_test -f "$file"
+          done
+
       - name: Unit tests
         working-directory: tests
         run: npx jest --config jest.unit.config.js --forceExit
@@ -84,6 +114,10 @@ jobs:
       - name: Integration tests
         working-directory: tests
         run: npx jest --config jest.integration.config.js --forceExit --runInBand
+
+      - name: Smoke tests
+        working-directory: tests
+        run: npx jest --config jest.smoke.config.js --forceExit --runInBand
 
       - name: Upload JUnit reports
         if: always()
@@ -151,12 +185,12 @@ jobs:
         run: |
           npm ci --omit=dev
           npm audit --omit=dev --audit-level=critical
-      - name: Checkov (report-only until the baseline is triaged)
+      - name: Checkov (blocking IaC gate)
         uses: bridgecrewio/checkov-action@v12
         with:
           directory: terraform
           framework: terraform
-          soft_fail: true
+          soft_fail: false
 
   docs-and-observability:
     name: Docs — diagrams render; observability configs validate
@@ -182,5 +216,6 @@ jobs:
         run: |
           python3 -c "import sys, yaml; [yaml.safe_load(open(f)) for f in sys.argv[1:]]" \
             docker-compose.yml docker-compose.observability.yml docker-compose.elk.yml \
-            observability/elk/filebeat.yml observability/prometheus.yml .github/workflows/ci.yml
+            observability/elk/filebeat.yml observability/prometheus.yml .github/workflows/ci.yml \
+            k8s/*.yaml
           python3 -m json.tool observability/grafana/dashboards/tfgen-golden-signals.json > /dev/null

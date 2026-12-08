@@ -163,6 +163,141 @@ const RULES = [
     autoFix:  null,
     fixLabel: null,
   },
+  {
+    id:       'SEC008',
+    severity: 'HIGH',
+    category: 'Security',
+    title:    'ElastiCache without encryption',
+    test:     (hcl) => {
+      const findings = [];
+      const blocks = [...hcl.matchAll(/resource\s+"(?:aws_elasticache_cluster|aws_elasticache_replication_group)"\s+"([^"]+)"/g)];
+      blocks.forEach(m => {
+        const rest = hcl.slice(m.index);
+        const bodyMatch = rest.match(/resource\s+"(?:aws_elasticache_cluster|aws_elasticache_replication_group)"\s+"[^"]+"\s*\{([\s\S]*?)\n\}/);
+        const body = bodyMatch?.[1] || '';
+        if (!/at_rest_encryption_enabled\s*=\s*true/.test(body) ||
+            !/transit_encryption_enabled\s*=\s*true/.test(body)) {
+          findings.push({ line: null, excerpt: `resource "${m[0].match(/"([^"]+)"/)?.[1] || 'ElastiCache'}" "${m[1]}"` });
+        }
+      });
+      return findings;
+    },
+    message:  'Enable ElastiCache encryption at rest and in transit.',
+    autoFix:  null,
+    fixLabel: null,
+  },
+  {
+    id:       'SEC009',
+    severity: 'HIGH',
+    category: 'Security',
+    title:    'EFS or EBS storage is not encrypted',
+    test:     (hcl) => {
+      const findings = [];
+      const patterns = [
+        [/resource\s+"aws_efs_file_system"\s+"([^"]+)"/g, /encrypted\s*=\s*true/, 'aws_efs_file_system'],
+        [/resource\s+"aws_ebs_volume"\s+"([^"]+)"/g, /encrypted\s*=\s*true/, 'aws_ebs_volume'],
+      ];
+      patterns.forEach(([blockRe, encryptedRe, resourceType]) => {
+        [...hcl.matchAll(blockRe)].forEach(m => {
+          const rest = hcl.slice(m.index);
+          const bodyMatch = rest.match(new RegExp(`resource\\\\s+\"${resourceType}\"\\\\s+\"[^\"]+\"\\\\s*\\\\{([\\\\s\\\\S]*?)\\\\n\\\\}`));
+          if (!bodyMatch || !encryptedRe.test(bodyMatch[1])) {
+            findings.push({ line: null, excerpt: `resource "${resourceType}" "${m[1]}"` });
+          }
+        });
+      });
+      return findings;
+    },
+    message:  'Enable encryption for EBS volumes and EFS file systems.',
+    autoFix:  null,
+    fixLabel: null,
+  },
+  {
+    id:       'SEC010',
+    severity: 'MEDIUM',
+    category: 'Security',
+    title:    'Lambda lacks X-Ray tracing or DLQ',
+    test:     (hcl) => {
+      const findings = [];
+      const blocks = [...hcl.matchAll(/resource\s+"aws_lambda_function"\s+"([^"]+)"/g)];
+      blocks.forEach(m => {
+        const rest = hcl.slice(m.index);
+        const bodyMatch = rest.match(/resource\s+"aws_lambda_function"\s+"[^"]+"\s*\{([\s\S]*?)\n\}/);
+        const body = bodyMatch?.[1] || '';
+        if (!/tracing_config/.test(body)) {
+          findings.push({ line: null, excerpt: `resource "aws_lambda_function" "${m[1]}" missing X-Ray tracing` });
+        }
+        if (!/dead_letter_config/.test(body)) {
+          findings.push({ line: null, excerpt: `resource "aws_lambda_function" "${m[1]}" missing DLQ` });
+        }
+      });
+      return findings;
+    },
+    message:  'Enable Lambda X-Ray tracing and a dead-letter queue for failed invocations.',
+    autoFix:  null,
+    fixLabel: null,
+  },
+  {
+    id:       'SEC011',
+    severity: 'HIGH',
+    category: 'Security',
+    title:    'DynamoDB lacks point-in-time recovery',
+    test:     (hcl) => {
+      const findings = [];
+      const blocks = [...hcl.matchAll(/resource\s+"aws_dynamodb_table"\s+"([^"]+)"/g)];
+      blocks.forEach(m => {
+        const rest = hcl.slice(m.index);
+        const bodyMatch = rest.match(/resource\s+"aws_dynamodb_table"\s+"[^"]+"\s*\{([\s\S]*?)\n\}/);
+        if (!bodyMatch || !/point_in_time_recovery[\s\S]*enabled\s*=\s*true/.test(bodyMatch[1])) {
+          findings.push({ line: null, excerpt: `resource "aws_dynamodb_table" "${m[1]}"` });
+        }
+      });
+      return findings;
+    },
+    message:  'Enable DynamoDB point-in-time recovery for stateful data protection.',
+    autoFix:  null,
+    fixLabel: null,
+  },
+  {
+    id:       'SEC012',
+    severity: 'HIGH',
+    category: 'Security',
+    title:    'CloudFront lacks secure TLS policy',
+    test:     (hcl) => {
+      const findings = [];
+      const blocks = [...hcl.matchAll(/resource\s+"aws_cloudfront_distribution"\s+"([^"]+)"/g)];
+      blocks.forEach(m => {
+        const rest = hcl.slice(m.index);
+        const bodyMatch = rest.match(/resource\s+"aws_cloudfront_distribution"\s+"[^"]+"\s*\{([\s\S]*?)\n\}/);
+        if (!bodyMatch || !/minimum_protocol_version\s*=\s*"TLSv1\.2_2021"/.test(bodyMatch[1])) {
+          findings.push({ line: null, excerpt: `resource "aws_cloudfront_distribution" "${m[1]}"` });
+        }
+      });
+      return findings;
+    },
+    message:  'Set CloudFront minimum_protocol_version = "TLSv1.2_2021".',
+    autoFix:  null,
+    fixLabel: null,
+  },
+  {
+    id:       'SEC013',
+    severity: 'HIGH',
+    category: 'Security',
+    title:    'S3 bucket lacks public access protection',
+    test:     (hcl) => {
+      const findings = [];
+      const blocks = [...hcl.matchAll(/resource\s+"aws_s3_bucket"\s+"([^"]+)"/g)];
+      blocks.forEach(m => {
+        if (!new RegExp(`resource\\\\s+"aws_s3_bucket_public_access_block"[\\\\s\\\\S]*?bucket\\\\s*=\\\\s*aws_s3_bucket\\\\.${m[1]}`).test(hcl)) {
+          findings.push({ line: null, excerpt: `resource "aws_s3_bucket" "${m[1]}"` });
+        }
+      });
+      return findings;
+    },
+    message:  'Attach aws_s3_bucket_public_access_block and block public ACL/policy access.',
+    autoFix:  null,
+    fixLabel: null,
+  },
   // -- Best Practices ---------------------------------------------------------
   {
     id:       'BP001',
@@ -193,9 +328,19 @@ const RULES = [
       const findings = [];
       const lines = hcl.split('\n');
       lines.forEach((line, i) => {
-        // Look for region = "us-east-1" style outside of provider block (template already handles provider region)
-        if (/region\s*=\s*"(us|eu|ap|sa|ca|me|af)-[a-z]+-\d"/.test(line) &&
-            !/provider\s+"aws"/.test(lines[Math.max(0, i - 5)].concat(lines[Math.max(0, i-3)]))) {
+        const inProviderLine = (() => {
+          let depth = 0;
+          for (let j = 0; j < i; j++) {
+            if (/provider\s+"aws"\s*\{/.test(lines[j])) depth = 1;
+            else if (depth > 0) {
+              depth += (lines[j].match(/\{/g) || []).length;
+              depth -= (lines[j].match(/\}/g) || []).length;
+            }
+          }
+          return depth > 0;
+        })();
+        if (!inProviderLine &&
+            /region\s*=\s*"(us|eu|ap|sa|ca|me|af)-[a-z]+-\d"/.test(line)) {
           findings.push({ line: i + 1, excerpt: line.trim() });
         }
       });
@@ -252,13 +397,158 @@ const RULES = [
       const findings = [];
       const blocks = [...hcl.matchAll(/resource\s+"aws_instance"\s+"([^"]+)"/g)];
       blocks.forEach(m => {
-        if (!/http_tokens\s*=\s*"required"/.test(hcl)) {
+        const rest = hcl.slice(m.index);
+        const bodyMatch = rest.match(/resource\s+"aws_instance"\s+"[^"]+"\s*\{([\s\S]*?)\n\}/);
+        if (!bodyMatch || !/http_tokens\s*=\s*"required"/.test(bodyMatch[1])) {
           findings.push({ line: null, excerpt: `resource "aws_instance" "${m[1]}"` });
         }
       });
       return findings;
     },
     message:  'Enforce IMDSv2 by setting `metadata_options { http_tokens = "required" }` to prevent SSRF attacks.',
+    autoFix:  null,
+    fixLabel: null,
+  },
+  {
+    id:       'NET001',
+    severity: 'HIGH',
+    category: 'Network',
+    title:    'ALB listener is not HTTPS or a redirect',
+    test:     (hcl) => {
+      const findings = [];
+      const listenerBlocks = [...hcl.matchAll(/resource\s+"(?:aws_alb_listener|aws_lb_listener)"\s+"([^"]+)"/g)];
+      listenerBlocks.forEach(m => {
+        const start = m.index;
+        const rest = hcl.slice(start);
+        const blockMatch = rest.match(/resource\s+"(?:aws_alb_listener|aws_lb_listener)"\s+"[^"]+"\s*\{([\s\S]*?)\n\}/);
+        const body = blockMatch?.[1] || '';
+        const isPort80 = /port\s*=\s*80\b/.test(body);
+        const isHttps = /protocol\s*=\s*"HTTPS"|\bport\s*=\s*443\b/.test(body);
+        const isRedirect = /type\s*=\s*"redirect"/.test(body);
+        if (!isHttps && (!isPort80 || !isRedirect)) {
+          findings.push({ line: null, excerpt: `resource listener "${m[1]}"` });
+        }
+      });
+      return findings;
+    },
+    message:  'Use HTTPS on port 443 with ACM. Keep port 80 only as an HTTP-to-HTTPS redirect.',
+    autoFix:  null,
+    fixLabel: null,
+  },
+  {
+    id:       'NET002',
+    severity: 'HIGH',
+    category: 'Network',
+    title:    'EC2 instance is assigned a public IP',
+    test:     (hcl) => {
+      const findings = [];
+      const blocks = [...hcl.matchAll(/resource\s+"aws_instance"\s+"([^"]+)"/g)];
+      blocks.forEach(m => {
+        const rest = hcl.slice(m.index);
+        const bodyMatch = rest.match(/resource\s+"aws_instance"\s+"[^"]+"\s*\{([\s\S]*?)\n\}/);
+        if (bodyMatch && /associate_public_ip_address\s*=\s*true/.test(bodyMatch[1])) {
+          findings.push({ line: null, excerpt: `resource "aws_instance" "${m[1]}"` });
+        }
+      });
+      return findings;
+    },
+    message:  'Application instances should usually use private subnets. The ALB can keep public exposure while instances receive no public IP.',
+    autoFix:  null,
+    fixLabel: null,
+  },
+  {
+    id:       'NET003',
+    severity: 'HIGH',
+    category: 'Network',
+    title:    'Private subnets have no explicit route table or NAT route',
+    test:     (hcl) => {
+      const findings = [];
+      const privateBlockCount = [...hcl.matchAll(/resource\s+"aws_subnet"[\s\S]*?tags[\s\S]*?Private/gi)].length;
+      const privateRouteTable = /resource\s+"aws_route_table"[\s\S]*?nat_gateway_id/.test(hcl);
+      if (privateBlockCount > 0 && !privateRouteTable) {
+        findings.push({ line: null, excerpt: 'Private subnet route configuration' });
+      }
+      return findings;
+    },
+    message:  'Private subnets should use an explicit private route table. Add a NAT route only where outbound internet access is required.',
+    autoFix:  null,
+    fixLabel: null,
+  },
+  {
+    id:       'NET005',
+    severity: 'HIGH',
+    category: 'Network',
+    title:    'EC2 instance is missing subnet and/or security group',
+    test:     (hcl) => {
+      const findings = [];
+      const blocks = [...hcl.matchAll(/resource\s+"aws_instance"\s+"([^"]+)"/g)];
+      blocks.forEach(m => {
+        const rest = hcl.slice(m.index);
+        const bodyMatch = rest.match(/resource\s+"aws_instance"\s+"[^"]+"\s*\{([\s\S]*?)\n\}/);
+        const body = bodyMatch?.[1] || '';
+        const subnetMatch = body.match(/\bsubnet_id\s*=\s*([^ \n]+)/);
+        const missingSubnet = !subnetMatch ||
+          /^(?:""|''|\[\]|null)$/.test(subnetMatch[1].trim());
+        const sgMatch = body.match(/\b(?:vpc_security_group_ids|security_groups)\s*=\s*(\[[\s\S]*?\]|[^\n]+)/);
+        const missingSg = !sgMatch ||
+          !/[A-Za-z0-9_.]/.test(sgMatch[1].replace(/\[\]|\s/g, ''));
+        const missing = [];
+        if (missingSubnet) missing.push('subnet_id');
+        if (missingSg) missing.push('security group');
+        if (missing.length) {
+          findings.push({ line: null, excerpt: `resource "aws_instance" "${m[1]}" missing ${missing.join(' and ')}` });
+        }
+      });
+      return findings;
+    },
+    message:  'Set subnet_id and at least one security group on EC2. An instance without a subnet may launch in a default VPC or fail.',
+    autoFix:  null,
+    fixLabel: null,
+  },
+  {
+    id:       'BP006',
+    severity: 'MEDIUM',
+    category: 'Best Practice',
+    title:    'Terraform state backend is not remote and/or S3',
+    test:     (hcl) => {
+      const hasS3Backend = /backend\s+"s3"\s*\{/.test(hcl);
+      const hasTerraform = /terraform\s*\{/.test(hcl);
+      return (!hasS3Backend && hasTerraform)
+        ? [{ line: null, excerpt: 'terraform backend configuration' }]
+        : [];
+    },
+    message:  'Use an encrypted S3 backend with locking for team/shared deployments instead of a local state file.',
+    autoFix:  null,
+    fixLabel: null,
+  },
+  {
+    id:       'BP007',
+    severity: 'MEDIUM',
+    category: 'Best Practice',
+    title:    'Application bootstrap uses a placeholder page',
+    test:     (hcl) => /user_data/.test(hcl) && /placeholder|hello world|welcome to nginx|coming soon/i.test(hcl)
+      ? [{ line: null, excerpt: 'EC2/launch-template bootstrap' }]
+      : [],
+    message:  'Replace placeholder nginx/Hello World bootstrap with the real application install and start commands.',
+    autoFix:  null,
+    fixLabel: null,
+  },
+  {
+    id:       'NET004',
+    severity: 'MEDIUM',
+    category: 'Network',
+    title:    'Private subnet CIDR list may exceed public subnet CIDR list',
+    test:     (hcl) => {
+      const publicMatch = hcl.match(/variable\s+"public_subnet_cidrs"[\s\S]*?default\s*=\s*\[([\s\S]*?)\]/);
+      const privateMatch = hcl.match(/variable\s+"private_subnet_cidrs"[\s\S]*?default\s*=\s*\[([\s\S]*?)\]/);
+      if (!publicMatch || !privateMatch) return [];
+      const publicCount = (publicMatch[1].match(/["'][^"']+["']/g) || []).length;
+      const privateCount = (privateMatch[1].match(/["'][^"']+["']/g) || []).length;
+      return privateCount > publicCount
+        ? [{ line: null, excerpt: `${privateCount} private CIDRs vs ${publicCount} public CIDRs` }]
+        : [];
+    },
+    message:  'private_subnet_cidrs must not contain more entries than public_subnet_cidrs because both map across the same AZ list.',
     autoFix:  null,
     fixLabel: null,
   },
@@ -339,7 +629,7 @@ export default function LintPanel({ hcl, onApplyFix }) {
   const [filterSev, setFilterSev] = useState('All');
   const [open, setOpen] = useState(true);
 
-  const categories = ['All', 'Security', 'Best Practice', 'AWS Style'];
+  const categories = ['All', 'Security', 'Best Practice', 'Network', 'AWS Style'];
   const visible = filterSev === 'All' ? findings : findings.filter(f => f.category === filterSev);
 
   const counts = { CRITICAL: 0, HIGH: 0, MEDIUM: 0, LOW: 0 };

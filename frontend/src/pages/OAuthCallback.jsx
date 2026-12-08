@@ -33,8 +33,14 @@ export default function OAuthCallback() {
     if (hash && hash.startsWith('#token=')) {
       const token = hash.slice(7);
       if (token && loginWithToken) {
-        loginWithToken(token);
-        nav('/dashboard');
+        loginWithToken(token).then((hydratedUser) => {
+          if (hydratedUser) {
+            nav('/dashboard');
+          } else {
+            setError('OAuth session could not be verified');
+            setTimeout(() => nav('/login'), 3000);
+          }
+        });
       } else {
         setError('Invalid OAuth callback — no token received');
         setTimeout(() => nav('/login'), 3000);

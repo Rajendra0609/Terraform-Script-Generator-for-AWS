@@ -24,16 +24,52 @@ router.use(attachAuditResponseHook);
 
 router.get('/', authMiddleware, audit('templates.list'), async (req, res) => {
   try {
-    const result = await db.query('SELECT * FROM templates ORDER BY category, label');
+    const policyTable = await db.query(
+      "SELECT to_regclass('aws_template_policies') AS reg"
+    );
+    if (!policyTable.rows[0]?.reg) {
+      return res.status(503).json({
+        error: 'Template production policies are not ready. Run migration 018.',
+      });
+    }
+    const result = await db.query(`
+      SELECT
+        t.*,
+        COALESCE(wp.policy, '{}'::jsonb)
+          || COALESCE(cp.policy, '{}'::jsonb)
+          || COALESCE(ep.policy, '{}'::jsonb) AS production_policy
+      FROM templates t
+      LEFT JOIN aws_template_policies wp ON wp.service_type = '*'
+      LEFT JOIN aws_template_policies cp ON cp.service_type = 'category:' || t.category
+      LEFT JOIN aws_template_policies ep ON ep.service_type = t.service_type
+      ORDER BY t.category, t.label
+    `);
     res.json(result.rows);
   } catch (e) { handleDbError(e, res, 'Failed to fetch templates'); }
 });
 
 router.get('/:service', authMiddleware, audit('templates.get'), async (req, res) => {
   try {
-    const result = await db.query(
-      'SELECT * FROM templates WHERE service_type = $1', [req.params.service]
+    const policyTable = await db.query(
+      "SELECT to_regclass('aws_template_policies') AS reg"
     );
+    if (!policyTable.rows[0]?.reg) {
+      return res.status(503).json({
+        error: 'Template production policies are not ready. Run migration 018.',
+      });
+    }
+    const result = await db.query(`
+      SELECT
+        t.*,
+        COALESCE(wp.policy, '{}'::jsonb)
+          || COALESCE(cp.policy, '{}'::jsonb)
+          || COALESCE(ep.policy, '{}'::jsonb) AS production_policy
+      FROM templates t
+      LEFT JOIN aws_template_policies wp ON wp.service_type = '*'
+      LEFT JOIN aws_template_policies cp ON cp.service_type = 'category:' || t.category
+      LEFT JOIN aws_template_policies ep ON ep.service_type = t.service_type
+      WHERE t.service_type = $1
+    `, [req.params.service]);
     if (!result.rows.length) return res.status(404).json({ error: 'Template not found' });
     res.json(result.rows[0]);
   } catch (e) { handleDbError(e, res, 'Failed to fetch template'); }

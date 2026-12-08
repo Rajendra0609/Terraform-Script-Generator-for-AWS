@@ -1,0 +1,25 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: backend
+  namespace: tfgen
+spec:
+  selector:
+    app: tfgen-backend
+  ports:
+    - name: http
+      port: 4000
+      targetPort: http
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: frontend
+  namespace: tfgen
+spec:
+  selector:
+    app: tfgen-frontend
+  ports:
+    - name: http
+      port: 80
+      targetPort: http

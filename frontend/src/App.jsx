@@ -8,9 +8,12 @@ import Navbar from './components/Navbar';
 import Login from './pages/Login';
 import ResetPassword from './pages/ResetPassword';
 import OAuthCallback from './pages/OAuthCallback';
+import VerifyEmail from './pages/VerifyEmail';
+import ChangePassword from './pages/ChangePassword';
 
 // ── Lazily loaded (heavy; only needed after auth) ─────────────────────────────
 const Dashboard = lazy(() => import('./pages/Dashboard'));
+const Profile = lazy(() => import('./pages/Profile'));
 const Builder   = lazy(() => import('./pages/Builder'));
 const History   = lazy(() => import('./pages/History'));
 const Studio     = lazy(() => import('./pages/Studio'));
@@ -97,6 +100,8 @@ function ProtectedRoute({ children, requiredRole }) {
   const { isAuthenticated, loading, user } = useAuth();
   if (loading) return null;
   if (!isAuthenticated) return <Navigate to="/login" replace />;
+  if (user?.email_verified === false) return <Navigate to="/verify-email" replace />;
+  if (user?.must_change_password) return <Navigate to="/change-password" replace />;
   if (requiredRole && user?.role !== requiredRole) return <Navigate to="/dashboard" replace />;
   return children;
 }
@@ -104,10 +109,19 @@ function ProtectedRoute({ children, requiredRole }) {
 function AppContent() {
   const { c } = useTheme();
   const loc = useLocation();
-  const hideNav = loc.pathname === '/login' || loc.pathname === '/register' || loc.pathname === '/reset-password';
+  const hideNav = loc.pathname === '/login'
+    || loc.pathname === '/register'
+    || loc.pathname === '/reset-password'
+    || loc.pathname === '/change-password'
+    || loc.pathname === '/verify-email';
   return (
     <div style={{ height: '100vh', display: 'flex', flexDirection: 'column', background: c.bg }}>
       {!hideNav && <Navbar />}
+      {!hideNav && (
+        <div className="mobile-readonly-banner">
+          Compact review mode — use a larger screen for Terraform canvas editing and apply operations.
+        </div>
+      )}
       <ChunkErrorBoundary>
         <Suspense fallback={<PageLoader />}>
           <Routes>
@@ -115,8 +129,11 @@ function AppContent() {
             <Route path="/login" element={<Login />} />
             <Route path="/register" element={<Login initialMode="register" />} />
             <Route path="/reset-password" element={<ResetPassword />} />
+            <Route path="/verify-email" element={<VerifyEmail />} />
+            <Route path="/change-password" element={<ChangePassword />} />
             <Route path="/oauth-callback" element={<OAuthCallback />} />
             <Route path="/dashboard" element={<ProtectedRoute><Dashboard /></ProtectedRoute>} />
+            <Route path="/profile" element={<ProtectedRoute><Profile /></ProtectedRoute>} />
             <Route path="/builder" element={<ProtectedRoute><Builder /></ProtectedRoute>} />
             <Route path="/builder/:projectId" element={<ProtectedRoute><Builder /></ProtectedRoute>} />
             <Route path="/history" element={<ProtectedRoute><History /></ProtectedRoute>} />
@@ -133,6 +150,7 @@ function AppContent() {
             <Route path="/learn/:projectId" element={<ProtectedRoute><LearnPage /></ProtectedRoute>} />
             <Route path="/labs" element={<ProtectedRoute><LabsPage /></ProtectedRoute>} />
             <Route path="/labs/:projectId" element={<ProtectedRoute><LabsPage /></ProtectedRoute>} />
+            <Route path="*" element={<Navigate to="/dashboard" replace />} />
           </Routes>
         </Suspense>
       </ChunkErrorBoundary>

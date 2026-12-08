@@ -59,3 +59,19 @@ groups:
         annotations:
           summary: "Node.js event loop is saturated"
           description: "p99 event-loop lag above 500 ms for 5 minutes. Look for long synchronous work in request handlers."
+
+      - alert: TFGenGitHubRateLimited
+        expr: sum(increase(github_rate_limit_total[15m])) > 0
+        for: 5m
+        labels: { severity: warning }
+        annotations:
+          summary: "TFGen received GitHub rate-limit responses"
+          description: "GitHub API rate limiting is active. Review PAT type, repository scope, and request volume."
+
+      - alert: TFGenGitHubOrphanedWrites
+        expr: sum(increase(github_orphaned_writes_total[1h])) > 0
+        for: 5m
+        labels: { severity: critical }
+        annotations:
+          summary: "A GitHub branch cleanup failed after a partial write"
+          description: "A push or pull request operation may have left an orphaned branch or commit. Inspect the correlation log and clean up the branch manually."

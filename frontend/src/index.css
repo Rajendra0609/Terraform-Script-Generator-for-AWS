@@ -47,6 +47,47 @@ html, body, #root {
   --transition: 0.15s cubic-bezier(0.4, 0, 0.2, 1);
 }
 
+[data-theme='dark'] {
+  --bg:        #0B1220;
+  --bg2:       #111827;
+  --bg3:       #1F2937;
+  --bg4:       #263244;
+  --bd:        #334155;
+  --bd2:       #475569;
+  --fg:        #E5EEF8;
+  --fg2:       #BCC8D8;
+  --fg3:       #8795A8;
+  --accent:    #34D399;
+  --accent-d:  #10B981;
+  --accent-g:  linear-gradient(135deg, #34D399 0%, #60A5FA 100%);
+  --blue:      #60A5FA;
+  --purple:    #A78BFA;
+  --pink:      #F472B6;
+  --yellow:    #FBBF24;
+  --red:       #FB7185;
+  --green:     #34D399;
+  --shadow-sm: 0 1px 3px rgba(0,0,0,0.30);
+  --shadow-md: 0 4px 16px rgba(0,0,0,0.35);
+  --shadow-lg: 0 12px 48px rgba(0,0,0,0.45);
+}
+
+[data-theme='dark'] body,
+[data-theme='dark'] #root {
+  background: var(--bg);
+  color: var(--fg);
+}
+
+[data-theme='dark'] .navbar {
+  background: #0F172A;
+  border-bottom-color: #334155;
+}
+
+[data-theme='dark'] input,
+[data-theme='dark'] textarea,
+[data-theme='dark'] select {
+  color-scheme: dark;
+}
+
 /* ── Scrollbars ─────────────────────────────────────────────────────────── */
 ::-webkit-scrollbar { width: 6px; height: 6px; }
 ::-webkit-scrollbar-track { background: transparent; }
@@ -644,6 +685,31 @@ code, pre, .mono { font-family: 'JetBrains Mono', 'Fira Code', 'Cascadia Code', 
 @media (max-width: 480px) {
   .login-right-panel { padding: 16px !important; }
   .login-right-panel > div { padding: 28px 20px !important; }
+}
+
+.mobile-readonly-banner {
+  display: none;
+}
+
+@media (max-width: 860px) {
+  html, body, #root {
+    height: auto;
+    min-height: 100%;
+    overflow: auto;
+  }
+
+  .mobile-readonly-banner {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    min-height: 36px;
+    padding: 8px 12px;
+    background: #FEF3C7;
+    color: #92400E;
+    border-bottom: 1px solid #FDE68A;
+    font-size: 12px;
+    text-align: center;
+  }
 }
 
 /* ── Utility classes ─────────────────────────────────────────────────────── */

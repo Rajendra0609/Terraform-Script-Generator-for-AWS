@@ -1,0 +1,11 @@
+FROM node:20-alpine
+
+WORKDIR /app
+
+COPY backend/package*.json ./
+RUN npm ci --omit=dev --no-audit --no-fund
+
+COPY migrate.js ./
+COPY database ./database
+
+ENTRYPOINT ["node", "migrate.js"]

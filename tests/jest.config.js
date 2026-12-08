@@ -28,4 +28,12 @@ module.exports = {
   ],
   coverageReporters: ['text', 'lcov', 'html'],
   coverageDirectory: './reports/coverage',
+  coverageThreshold: {
+    global: {
+      branches: 20,
+      functions: 20,
+      lines: 25,
+      statements: 25,
+    },
+  },
 };

@@ -72,6 +72,7 @@ if (!fs.existsSync(MIGRATIONS_DIR)) {
 // service catalog and must run before the numbered template-hardening fixes.
 const MIGRATION_RE = /^(\d{3,})_.+\.sql$/;
 const LEGACY_MIGRATION_ORDER = [
+  'schema.sql',
   'seed.sql',
   'fix_project_versions_owner.sql',
   'migrate.sql',
@@ -247,4 +248,7 @@ async function appliedVersions(client) {
   } finally {
     await client.end();
   }
-})();
+})().catch((err) => {
+  console.error('[migrate] Unexpected migration runner failure:', err.message);
+  process.exit(1);
+});

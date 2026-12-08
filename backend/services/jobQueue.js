@@ -139,6 +139,12 @@ async function enqueue(data, processJobFn) {
   const reachable = redisAvailable && await probeRedis();
 
   if (!reachable) {
+    if (data.type === 'apply') {
+      const err = new Error('Redis-backed apply queue is unavailable.');
+      err.code = 'REDIS_REQUIRED';
+      err.jobId = data.jobId;
+      throw err;
+    }
     // Synchronous fallback for dev without Redis
     let result;
     try {

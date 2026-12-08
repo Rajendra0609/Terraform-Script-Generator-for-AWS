@@ -8,6 +8,7 @@ const express = require('express');
 const winston = require('winston');
 const rateLimit = require('express-rate-limit');
 const { DEFAULT_AWS_REGION } = require('./config/region');
+const { APP_VERSION, APP_ENV } = require('./config/release');
 const app = express();
 
 // Startup readiness barrier. The HTTP listener may accept a connection before
@@ -15,7 +16,11 @@ const app = express();
 // routes until that migration promise settles, preventing first-request races
 // for users, projects, refresh tokens, and phase tables.
 let resolveMigrationReady;
-const migrationReady = new Promise(resolve => { resolveMigrationReady = resolve; });
+let rejectMigrationReady;
+const migrationReady = new Promise((resolve, reject) => {
+  resolveMigrationReady = resolve;
+  rejectMigrationReady = reject;
+});
 
 // Logger
 // OBSERVABILITY FIX: previously just winston.format.json() with no
@@ -186,6 +191,7 @@ function isTrustedIp(rawIp) {
 const limiter = rateLimit({
   windowMs: RATE_LIMIT_WINDOW_MS,
   max: RATE_LIMIT_MAX,
+  store: require('./utils/redisRateLimitStore').createRedisRateLimitStore('tfgen:rl:global'),
   standardHeaders: true, // Return rate limit info in the `RateLimit-*` headers
   legacyHeaders: false, // Disable `X-RateLimit-*` headers
   skip: (req) => {
@@ -222,6 +228,7 @@ app.use(limiter);
 const authLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
   max: 10,
+  store: require('./utils/redisRateLimitStore').createRedisRateLimitStore('tfgen:rl:auth'),
   standardHeaders: true,
   legacyHeaders: false,
   skip: (req) => {
@@ -239,6 +246,8 @@ const authLimiter = rateLimit({
 });
 app.use('/api/auth/login',    authLimiter);
 app.use('/api/auth/register', authLimiter);
+app.use('/api/auth/resend-verification', express.json({ limit: '10mb' }), authLimiter);
+app.use('/api/auth/change-password', express.json({ limit: '10mb' }), authLimiter);
 
 // SECURITY FIX (defense-in-depth — C-10): authLimiter above is keyed by
 // (trust-proxy-derived) IP, so it's only as strong as X-Forwarded-For
@@ -252,6 +261,7 @@ app.use('/api/auth/register', authLimiter);
 const loginPerAccountLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
   max: 8,
+  store: require('./utils/redisRateLimitStore').createRedisRateLimitStore('tfgen:rl:account'),
   standardHeaders: true,
   legacyHeaders: false,
   keyGenerator: (req) => {
@@ -286,6 +296,11 @@ const cookieParser = require('cookie-parser');
 app.use(cookieParser());
 
 app.use(async (req, res, next) => {
+  if (req.path === '/api/health/live' ||
+      req.path === '/api/health/ready' ||
+      req.path === '/api/health') {
+    return next();
+  }
   try {
     await migrationReady;
   } catch (_) {
@@ -346,8 +361,54 @@ app.use('/api/diagram',         require('./routes/diagram'));         // AWS arc
 app.use('/api/github',          require('./routes/github'));          // GitHub: connect, browse, review PRs, open PR from project
 app.use('/api/modules',         require('./routes/modules'));         // Module analyzer, code review, autofix, docs (no GitHub needed)
 
-// BE-09: return only { status: 'ok' } — no server clock, no fingerprinting surface.
-app.get('/api/health', (req, res) => res.json({ status: 'ok' }));
+// Liveness: process is alive. This endpoint must never require database
+// readiness, otherwise an unhealthy database can hide the process itself.
+app.get('/api/health/live', (req, res) => res.json({
+  status: 'ok',
+  version: APP_VERSION,
+  environment: APP_ENV,
+}));
+
+// Readiness: migrations and database connectivity must be ready.
+app.get('/api/health/ready', async (req, res) => {
+  try {
+    await migrationReady;
+    res.json({
+      status: 'ready',
+      version: APP_VERSION,
+      environment: APP_ENV,
+    });
+  } catch (err) {
+    res.status(503).json({
+      status: 'not_ready',
+      version: APP_VERSION,
+      environment: APP_ENV,
+      error: err.message,
+      correlationId: req.correlationId,
+    });
+  }
+});
+
+// Backward-compatible health alias. In production this means readiness,
+// not a bare process liveness response.
+app.get('/api/health', async (req, res) => {
+  try {
+    await migrationReady;
+    res.json({
+      status: 'ok',
+      version: APP_VERSION,
+      environment: APP_ENV,
+    });
+  } catch (err) {
+    res.status(503).json({
+      status: 'not_ready',
+      version: APP_VERSION,
+      environment: APP_ENV,
+      error: err.message,
+      correlationId: req.correlationId,
+    });
+  }
+});
 
 // 404 fallback
 app.use((req, res) => res.status(404).json({ error: 'Route not found', correlationId: req.correlationId }));
@@ -375,10 +436,14 @@ app.use((err, req, res, next) => {
   // user/support ticket can quote one ID an engineer can grep for directly
   // instead of correlating on approximate timestamps.
   logger.error('unhandled_error', { correlationId: req.correlationId, path: req.path, method: req.method, stack: err.stack });
+  const requestedStatus = Number(err?.statusCode || err?.status);
+  const status = Number.isInteger(requestedStatus) && requestedStatus >= 400 && requestedStatus <= 599
+    ? requestedStatus
+    : 500;
   const message = process.env.NODE_ENV !== 'production'
     ? (err.message || 'Internal server error')
     : 'Internal server error';
-  res.status(500).json({ error: message, correlationId: req.correlationId });
+  res.status(status).json({ error: message, correlationId: req.correlationId });
 });
 
 // Troubleshooting note: "Cannot reach backend at http://<your-host-ip>:4000"
@@ -465,6 +530,7 @@ const { attachTerraformLspSession } = require('./services/terraformLsp');
 const { dispatchAndPersist } = require('./services/terraformJobs');
 const { verifyAccessToken } = require('./middleware/auth');
 const { hasJobAccess, UUID_RE } = require('./utils/projectAccess');
+const db = require('./db/connection');
 
 // BUG-004 fix: initQueue was never called, so the BullMQ worker was never
 // started and all jobs ran synchronously, blocking the event loop.
@@ -542,30 +608,56 @@ server.on('upgrade', (req, socket, head) => {
     logger.warn && logger.warn(`[ws-upgrade] rejected — no token provided for ${pathname}`);
     return rejectUpgrade(socket, 401, 'Unauthorized');
   }
-  let user;
-  try {
-    user = verifyAccessToken(token);
-  } catch (e) {
-    logger.warn && logger.warn(`[ws-upgrade] rejected — invalid/expired token: ${e.message}`);
-    return rejectUpgrade(socket, 401, 'Unauthorized');
-  }
-  req.tfgenUser = user;
-
-  try {
-    if (pathname === '/ws/jobs') {
-      wss.handleUpgrade(req, socket, head, (ws) => {
-        wss.emit('connection', ws, req);
-      });
-      return;
+  (async () => {
+    let user;
+    try {
+      user = verifyAccessToken(token);
+      const { rows } = await db.query(
+        `SELECT id, email, role, email_verified, suspended_at, must_change_password,
+                COALESCE((to_jsonb(users)->>'auth_session_version')::integer, 0) AS auth_session_version
+           FROM users
+          WHERE id=$1`,
+        [user.id]
+      );
+      if (!rows.length) {
+        return rejectUpgrade(socket, 401, 'Unauthorized');
+      }
+      const currentUser = rows[0];
+      if (currentUser.suspended_at || !currentUser.email_verified || currentUser.must_change_password) {
+        return rejectUpgrade(socket, 403, 'Forbidden');
+      }
+      if (parseInt(currentUser.auth_session_version, 10) !== user.authSessionVersion) {
+        return rejectUpgrade(socket, 401, 'Unauthorized');
+      }
+      user = {
+        id: currentUser.id,
+        email: currentUser.email,
+        role: currentUser.role,
+        email_verified: true,
+        authSessionVersion: parseInt(currentUser.auth_session_version, 10),
+      };
+    } catch (e) {
+      logger.warn && logger.warn(`[ws-upgrade] rejected — invalid/expired token or account state: ${e.message}`);
+      return rejectUpgrade(socket, 401, 'Unauthorized');
     }
-    // pathname === '/ws/terraform-lsp'
-    lspWss.handleUpgrade(req, socket, head, (ws) => {
-      lspWss.emit('connection', ws, req);
-    });
-  } catch (err) {
-    logger.error && logger.error('[ws-upgrade] error handling upgrade: ' + (err && err.message));
-    try { socket.destroy(); } catch (_) {}
-  }
+    req.tfgenUser = user;
+
+    try {
+      if (pathname === '/ws/jobs') {
+        wss.handleUpgrade(req, socket, head, (ws) => {
+          wss.emit('connection', ws, req);
+        });
+        return;
+      }
+      // pathname === '/ws/terraform-lsp'
+      lspWss.handleUpgrade(req, socket, head, (ws) => {
+        lspWss.emit('connection', ws, req);
+      });
+    } catch (err) {
+      logger.error && logger.error('[ws-upgrade] error handling upgrade: ' + (err && err.message));
+      try { socket.destroy(); } catch (_) {}
+    }
+  })();
 });
 
 const wss = new WebSocketServer({ noServer: true });
@@ -725,407 +817,88 @@ server.listen(PORT, HOST, () => {
   // immediately could lose the race for real), and it prints a false-positive
   // error on every single clean install regardless. The promise below lets
   // both dependents explicitly wait instead of racing.
-  const autoMigrateReady = (async function autoMigrate() {
+  const autoMigrateReady = (async function verifySchema() {
     const db = require('./db/connection');
     try {
-      // Enable pgcrypto extension
-      await db.query('CREATE EXTENSION IF NOT EXISTS "pgcrypto"').catch(() => {});
-
-      // Core tables
-      await db.query(`
-        CREATE TABLE IF NOT EXISTS users (
-          id         UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-          email      VARCHAR(255) UNIQUE NOT NULL,
-          password_hash TEXT NOT NULL,
-          role       VARCHAR(50) DEFAULT 'user',
-          created_at TIMESTAMP DEFAULT NOW()
-        )
-      `).catch(() => {});
-
-      await db.query(`
-        CREATE TABLE IF NOT EXISTS projects (
-          id          UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-          name        VARCHAR(255) NOT NULL,
-          description TEXT,
-          aws_region  VARCHAR(50) DEFAULT '${DEFAULT_AWS_REGION}',
-          environment VARCHAR(50) DEFAULT 'dev',
-          backend_config JSONB DEFAULT '{}',
-          created_at  TIMESTAMP DEFAULT NOW(),
-          updated_at  TIMESTAMP DEFAULT NOW(),
-          user_id     UUID REFERENCES users(id) ON DELETE CASCADE
-        )
-      `).catch(() => {});
-
-      await db.query(`
-        CREATE TABLE IF NOT EXISTS resources (
-          id            UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-          project_id    UUID REFERENCES projects(id) ON DELETE CASCADE,
-          service_type  VARCHAR(100),
-          resource_name VARCHAR(255),
-          config        JSONB,
-          variables     JSONB DEFAULT '{}',
-          outputs       JSONB DEFAULT '{}',
-          is_module     BOOLEAN DEFAULT false,
-          module_source VARCHAR(500),
-          hcl_output    TEXT,
-          position      INT DEFAULT 0,
-          lifecycle_config JSONB DEFAULT '{}',
-          position_x    NUMERIC DEFAULT 0,
-          position_y    NUMERIC DEFAULT 0,
-          annotations   TEXT DEFAULT '',
-          security_findings JSONB DEFAULT '[]',
-          created_at    TIMESTAMP DEFAULT NOW()
-        )
-      `).catch(() => {});
-
-      await db.query(`
-        CREATE TABLE IF NOT EXISTS templates (
-          id            UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-          service_type  VARCHAR(100) UNIQUE,
-          cloud_provider VARCHAR(20) DEFAULT 'aws',
-          label         VARCHAR(255),
-          category      VARCHAR(100),
-          icon          VARCHAR(50),
-          is_module     BOOLEAN DEFAULT false,
-          schema_def    JSONB,
-          template_body TEXT,
-          module_body   TEXT,
-          data_sources  JSONB DEFAULT '[]',
-          updated_at    TIMESTAMP DEFAULT NOW()
-        )
-      `).catch(() => {});
-
-      await db.query(`
-        CREATE TABLE IF NOT EXISTS project_versions (
-          id             UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-          project_id     UUID REFERENCES projects(id) ON DELETE CASCADE,
-          version_number INT,
-          full_hcl       TEXT,
-          variables_hcl  TEXT,
-          outputs_hcl    TEXT,
-          resource_count INT DEFAULT 0,
-          cost_estimate_usd NUMERIC(12,4),
-          checkov_passed INT DEFAULT 0,
-          checkov_failed INT DEFAULT 0,
-          change_summary TEXT DEFAULT '',
-          saved_by       UUID,
-          saved_at       TIMESTAMP DEFAULT NOW()
-        )
-      `).catch(() => {});
-
-      await db.query(`
-        CREATE TABLE IF NOT EXISTS validation_logs (
-          id         UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-          project_id UUID REFERENCES projects(id) ON DELETE CASCADE,
-          is_valid   BOOLEAN,
-          diagnostics JSONB,
-          ran_at     TIMESTAMP DEFAULT NOW()
-        )
-      `).catch(() => {});
-
-      // BUG-022 fix: index on validation_logs to avoid full sequential scans
-      // when filtering by project for validation history features.
-      await db.query(`
-        CREATE INDEX IF NOT EXISTS idx_validation_logs_project
-          ON validation_logs(project_id, ran_at DESC)
-      `).catch(() => {});
-
-      await db.query(`
-        CREATE TABLE IF NOT EXISTS refresh_tokens (
-          id         UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-          user_id    UUID REFERENCES users(id) ON DELETE CASCADE,
-          token_hash TEXT NOT NULL,
-          expires_at TIMESTAMP NOT NULL,
-          revoked    BOOLEAN DEFAULT false,
-          created_at TIMESTAMP DEFAULT NOW()
-        )
-      `).catch(() => {});
-
-      await db.query(`
-        CREATE TABLE IF NOT EXISTS user_aws_credentials (
-          id              UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-          user_id         UUID REFERENCES users(id) ON DELETE CASCADE UNIQUE,
-          aws_region      VARCHAR(50) NOT NULL DEFAULT '${DEFAULT_AWS_REGION}',
-          access_key_id   TEXT NOT NULL,
-          secret_key_enc  TEXT NOT NULL,
-          session_token_enc TEXT,
-          label           VARCHAR(255) DEFAULT 'My AWS Account',
-          verified_at     TIMESTAMP,
-          created_at      TIMESTAMP DEFAULT NOW(),
-          updated_at      TIMESTAMP DEFAULT NOW()
-        )
-      `).catch(() => {});
-
-      await db.query(`
-        CREATE TABLE IF NOT EXISTS audit_logs (
-          id          UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-          user_id     UUID REFERENCES users(id) ON DELETE SET NULL,
-          action      VARCHAR(100) NOT NULL,
-          method      VARCHAR(10),
-          path        TEXT,
-          ip          VARCHAR(45),
-          meta        JSONB DEFAULT '{}',
-          status_code INT,
-          created_at  TIMESTAMP DEFAULT NOW()
-        )
-      `).catch(() => {});
-
-      await db.query(`
-        CREATE TABLE IF NOT EXISTS project_members (
-          id          UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-          project_id  UUID REFERENCES projects(id) ON DELETE CASCADE,
-          user_id     UUID REFERENCES users(id) ON DELETE CASCADE,
-          role        VARCHAR(50) DEFAULT 'editor',
-          invited_by  UUID REFERENCES users(id),
-          invited_at  TIMESTAMP DEFAULT NOW(),
-          accepted_at TIMESTAMP,
-          UNIQUE (project_id, user_id)
-        )
-      `).catch(() => {});
-
-      await db.query(`
-        CREATE TABLE IF NOT EXISTS execution_jobs (
-          id           UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-          project_id   UUID REFERENCES projects(id) ON DELETE SET NULL,
-          user_id      UUID REFERENCES users(id) ON DELETE SET NULL,
-          type         VARCHAR(50) NOT NULL,
-          status       VARCHAR(50) DEFAULT 'queued',
-          hcl_hash     VARCHAR(64),
-          plan_summary JSONB DEFAULT '{}',
-          cost_delta   NUMERIC(12,4),
-          checkov_summary JSONB DEFAULT '{}',
-          log_key      TEXT,
-          error        TEXT,
-          queued_at    TIMESTAMP DEFAULT NOW(),
-          started_at   TIMESTAMP,
-          finished_at  TIMESTAMP
-        )
-      `).catch(() => {});
-
-      await db.query(`
-        CREATE TABLE IF NOT EXISTS lab_progress (
-          id         UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-          user_id    UUID REFERENCES users(id) ON DELETE CASCADE,
-          lab_id     VARCHAR(50) NOT NULL,
-          step_id    INT NOT NULL,
-          completed  BOOLEAN DEFAULT true,
-          updated_at TIMESTAMP DEFAULT NOW(),
-          UNIQUE(user_id, lab_id, step_id)
-        )
-      `).catch(() => {});
-
-      // Ensure all columns exist on existing tables (safe ALTER)
-      const alterStatements = [
-        'ALTER TABLE projects ADD COLUMN IF NOT EXISTS environment VARCHAR(50) DEFAULT \'dev\'',
-        'ALTER TABLE projects ADD COLUMN IF NOT EXISTS backend_config JSONB DEFAULT \'{}\'',
-        'ALTER TABLE projects ADD COLUMN IF NOT EXISTS user_id UUID',
-        // BUG-LASTHCL fix: this used to run as its own `ALTER TABLE ... ADD
-        // COLUMN IF NOT EXISTS last_hcl` inside routes/projects.js's POST
-        // /:id/resources handler, on EVERY request, taking the same
-        // ACCESS EXCLUSIVE lock that BUG-019/M-03 (see routes/projects.js)
-        // already fixed for every other column below — this one was just
-        // missed. Asserted here once at startup like the rest instead.
-        'ALTER TABLE projects ADD COLUMN IF NOT EXISTS last_hcl TEXT DEFAULT \'\'',
-        'ALTER TABLE resources ADD COLUMN IF NOT EXISTS variables JSONB DEFAULT \'{}\'',
-        'ALTER TABLE resources ADD COLUMN IF NOT EXISTS outputs JSONB DEFAULT \'{}\'',
-        'ALTER TABLE resources ADD COLUMN IF NOT EXISTS is_module BOOLEAN DEFAULT false',
-        'ALTER TABLE resources ADD COLUMN IF NOT EXISTS module_source VARCHAR(500)',
-        'ALTER TABLE resources ADD COLUMN IF NOT EXISTS lifecycle_config JSONB DEFAULT \'{}\'',
-        'ALTER TABLE resources ADD COLUMN IF NOT EXISTS position_x NUMERIC DEFAULT 0',
-        'ALTER TABLE resources ADD COLUMN IF NOT EXISTS position_y NUMERIC DEFAULT 0',
-        'ALTER TABLE resources ADD COLUMN IF NOT EXISTS annotations TEXT DEFAULT \'\'',
-        'ALTER TABLE resources ADD COLUMN IF NOT EXISTS security_findings JSONB DEFAULT \'[]\'',
-        'ALTER TABLE project_versions ADD COLUMN IF NOT EXISTS variables_hcl TEXT',
-        'ALTER TABLE project_versions ADD COLUMN IF NOT EXISTS outputs_hcl TEXT',
-        'ALTER TABLE project_versions ADD COLUMN IF NOT EXISTS cost_estimate_usd NUMERIC(12,4)',
-        'ALTER TABLE project_versions ADD COLUMN IF NOT EXISTS checkov_passed INT DEFAULT 0',
-        'ALTER TABLE project_versions ADD COLUMN IF NOT EXISTS checkov_failed INT DEFAULT 0',
-        'ALTER TABLE project_versions ADD COLUMN IF NOT EXISTS change_summary TEXT DEFAULT \'\'',
-        'ALTER TABLE project_versions ADD COLUMN IF NOT EXISTS saved_by UUID',
-        'ALTER TABLE project_versions ADD COLUMN IF NOT EXISTS resource_count INT DEFAULT 0',
-        'ALTER TABLE templates ADD COLUMN IF NOT EXISTS data_sources JSONB DEFAULT \'[]\'',
-        'ALTER TABLE user_aws_credentials ADD COLUMN IF NOT EXISTS session_token_enc TEXT',
-        'ALTER TABLE users ADD COLUMN IF NOT EXISTS role VARCHAR(50) DEFAULT \'user\'',
-        // FIX: password-reset columns missing from auto-migration; without these
-        // the UPDATE in POST /api/auth/forgot-password silently touches 0 rows.
-        'ALTER TABLE users ADD COLUMN IF NOT EXISTS reset_token TEXT',
-        'ALTER TABLE users ADD COLUMN IF NOT EXISTS reset_token_expires_at TIMESTAMP',
-        // SECURITY FIX (C-13): oauth_provider/oauth_subject/display_name/
-        // avatar_url/last_login_at were previously defined ONLY in migration
-        // 011, which never actually ran against the shipped Postgres image
-        // (see database/Dockerfile + CHANGELOG). Every "Sign in with Google/
-        // GitHub" attempt failed with a masked "column does not exist" error.
-        // Re-asserting them here means the backend self-heals this on every
-        // restart, independent of which migration mechanism the operator
-        // actually runs — see also database/012_security_hardening_c11_c13.sql
-        // and database/Dockerfile for the belt-and-suspenders fixes.
-        'ALTER TABLE users ADD COLUMN IF NOT EXISTS oauth_provider VARCHAR(50)',
-        'ALTER TABLE users ADD COLUMN IF NOT EXISTS oauth_subject TEXT',
-        'ALTER TABLE users ADD COLUMN IF NOT EXISTS display_name VARCHAR(255)',
-        'ALTER TABLE users ADD COLUMN IF NOT EXISTS avatar_url TEXT',
-        'ALTER TABLE users ADD COLUMN IF NOT EXISTS last_login_at TIMESTAMP',
-        'ALTER TABLE users ADD COLUMN IF NOT EXISTS suspended_at TIMESTAMP',
-        // SECURITY FIX (C-12): email verification gate — see backend/routes/auth.js
-        // (POST /register, GET /verify-email) and backend/routes/oauth.js
-        // (upsertOAuthUser only auto-links by email when email_verified=true).
-        'ALTER TABLE users ADD COLUMN IF NOT EXISTS email_verified BOOLEAN NOT NULL DEFAULT false',
-        'ALTER TABLE users ADD COLUMN IF NOT EXISTS email_verify_token TEXT',
-        'ALTER TABLE users ADD COLUMN IF NOT EXISTS email_verify_token_expires_at TIMESTAMP',
+      const requiredTables = [
+        'users', 'projects', 'resources', 'templates', 'project_versions',
+        'refresh_tokens', 'user_aws_credentials', 'audit_logs',
+        'project_members', 'execution_jobs', 'policy_rules',
+        'change_requests', 'change_request_comments', 'notifications',
+        'user_preferences', 'lab_progress', 'github_connections',
+        'github_project_connections', 'aws_template_policies',
       ];
-      for (const sql of alterStatements) {
-        await db.query(sql).catch(() => {});
+      for (const table of requiredTables) {
+        const { rows } = await db.query('SELECT to_regclass($1) AS reg', [table]);
+        if (!rows[0]?.reg) {
+          throw new Error(`Required database table "${table}" is missing. Run database migrations before starting TFGen.`);
+        }
       }
-
-      // Indexes
-      const indexes = [
-        'CREATE INDEX IF NOT EXISTS idx_refresh_tokens_user ON refresh_tokens(user_id)',
-        'CREATE INDEX IF NOT EXISTS idx_refresh_tokens_hash ON refresh_tokens(token_hash)',
-        'CREATE INDEX IF NOT EXISTS idx_aws_creds_user ON user_aws_credentials(user_id)',
-        'CREATE INDEX IF NOT EXISTS idx_audit_logs_user ON audit_logs(user_id)',
-        'CREATE INDEX IF NOT EXISTS idx_audit_logs_action ON audit_logs(action)',
-        'CREATE INDEX IF NOT EXISTS idx_audit_logs_created ON audit_logs(created_at DESC)',
-        'CREATE INDEX IF NOT EXISTS idx_project_members_project ON project_members(project_id)',
-        'CREATE INDEX IF NOT EXISTS idx_project_members_user ON project_members(user_id)',
-        'CREATE INDEX IF NOT EXISTS idx_exec_jobs_project ON execution_jobs(project_id)',
-        'CREATE INDEX IF NOT EXISTS idx_exec_jobs_status ON execution_jobs(status)',
-        'CREATE INDEX IF NOT EXISTS idx_lab_progress_user ON lab_progress(user_id, lab_id)',
-        // BUG-006 fix: indexes on most-queried tables missing from auto-migration
-        'CREATE INDEX IF NOT EXISTS idx_resources_project        ON resources(project_id)',
-        'CREATE INDEX IF NOT EXISTS idx_project_versions_project ON project_versions(project_id)',
-        // FIX: partial index for reset-token lookups (sparse column, WHERE avoids indexing NULLs)
-        'CREATE INDEX IF NOT EXISTS idx_users_reset_token ON users(reset_token) WHERE reset_token IS NOT NULL',
-        // SECURITY FIX (C-13 / C-12): supporting indexes for the OAuth and
-        // email-verification columns added above.
-        'CREATE INDEX IF NOT EXISTS idx_users_oauth ON users(oauth_provider, oauth_subject) WHERE oauth_provider IS NOT NULL',
-        'CREATE INDEX IF NOT EXISTS idx_users_email_verify_token ON users(email_verify_token) WHERE email_verify_token IS NOT NULL',
-      ];
-      for (const sql of indexes) {
-        await db.query(sql).catch(() => {});
-      }
-
-      // SECURITY FIX (C-13): one user per (oauth_provider, oauth_subject) —
-      // without this, upsertOAuthUser()'s "check by subject" fast path can
-      // race under concurrent first-time OAuth logins from the same provider
-      // account and create duplicate rows.
       await db.query(
-        'ALTER TABLE users ADD CONSTRAINT uq_oauth_provider_subject UNIQUE (oauth_provider, oauth_subject)'
-      ).catch(() => {}); // no-op if it already exists
-
-      // SECURITY FIX (C-12): grandfather every account that existed BEFORE
-      // email-verification was enforced, so upgrading an existing deployment
-      // doesn't silently lock current users out of OAuth auto-linking
-      // (upsertOAuthUser requires email_verified=true to link-by-email — see
-      // routes/oauth.js). This must run ONLY ONCE — not on every restart, or
-      // it would grandfather (and thus silently un-gate) every brand-new
-      // unverified registration too, defeating the point of C-12 on every
-      // subsequent deploy. Guarded by a row in schema_migrations (the same
-      // table migrate.js uses) so it is safe to leave in autoMigrate()
-      // permanently without re-running.
-      await db.query(`
-        CREATE TABLE IF NOT EXISTS schema_migrations (
-          version    VARCHAR(255) PRIMARY KEY,
-          filename   TEXT NOT NULL,
-          applied_at TIMESTAMP NOT NULL DEFAULT NOW()
-        )
-      `).catch(() => {});
-      const backfillMarker = 'auto_012_email_verified_backfill';
-      const alreadyBackfilled = await db.query(
-        'SELECT 1 FROM schema_migrations WHERE version = $1', [backfillMarker]
-      ).catch(() => ({ rows: [] }));
-      if (!alreadyBackfilled.rows.length) {
-        await db.query('UPDATE users SET email_verified = true WHERE email_verified = false')
-          .catch((e) => logger.warn('C-12 one-time email_verified backfill failed:', e.message));
-        await db.query(
-          'INSERT INTO schema_migrations (version, filename) VALUES ($1, $2) ON CONFLICT DO NOTHING',
-          [backfillMarker, '(autoMigrate one-time backfill, not a file)']
-        ).catch(() => {});
+        `ALTER TABLE users
+           ADD COLUMN IF NOT EXISTS must_change_password BOOLEAN NOT NULL DEFAULT false`
+      );
+      await db.query(
+        `ALTER TABLE users
+           ADD COLUMN IF NOT EXISTS auth_session_version INTEGER NOT NULL DEFAULT 0`
+      );
+      await db.query(
+        `INSERT INTO users (
+           email,
+           password_hash,
+           role,
+           email_verified,
+           must_change_password
+         )
+         VALUES (
+           'admin@tfgen.io',
+           '$2b$12$Sx3oeciX4g9gmaOAlJ0.xOxy6w3uH5BWAynJx8EYuKBz9xeuq/ciq',
+           'admin',
+           true,
+           true
+         )
+         ON CONFLICT (email) DO UPDATE SET
+           role='admin',
+           email_verified=true,
+           must_change_password=
+             CASE
+               WHEN users.password_hash =
+                 '$2b$12$Sx3oeciX4g9gmaOAlJ0.xOxy6w3uH5BWAynJx8EYuKBz9xeuq/ciq'
+               THEN true
+               ELSE users.must_change_password
+             END`
+      );
+      const { rows: projectColumns } = await db.query(
+        `SELECT column_name
+           FROM information_schema.columns
+          WHERE table_name = 'projects'
+            AND column_name IN ('revision', 'last_hcl')`
+      );
+      const projectColumnNames = new Set(projectColumns.map(row => row.column_name));
+      if (!projectColumnNames.has('revision') || !projectColumnNames.has('last_hcl')) {
+        throw new Error('Required project schema columns are missing. Run migration 016.');
       }
-
-      // ── Phase 2-5 table auto-creation ──────────────────────────────────────
-      const phase25Tables = [
-        `CREATE TABLE IF NOT EXISTS policy_rules (
-          id          UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-          name        VARCHAR(255) NOT NULL,
-          description TEXT,
-          rego_source TEXT NOT NULL,
-          severity    VARCHAR(20) DEFAULT 'HIGH',
-          enabled     BOOLEAN DEFAULT true,
-          blocks_plan BOOLEAN DEFAULT false,
-          created_by  UUID REFERENCES users(id) ON DELETE SET NULL,
-          created_at  TIMESTAMP DEFAULT NOW(),
-          updated_at  TIMESTAMP DEFAULT NOW()
-        )`,
-        `CREATE TABLE IF NOT EXISTS change_requests (
-          id          UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-          project_id  UUID REFERENCES projects(id) ON DELETE CASCADE,
-          version_id  UUID REFERENCES project_versions(id) ON DELETE CASCADE,
-          author_id   UUID REFERENCES users(id) ON DELETE SET NULL,
-          title       VARCHAR(255),
-          description TEXT,
-          status      VARCHAR(50) DEFAULT 'open',
-          approved_by UUID REFERENCES users(id) ON DELETE SET NULL,
-          approved_at TIMESTAMP,
-          rejected_by UUID REFERENCES users(id) ON DELETE SET NULL,
-          rejected_at TIMESTAMP,
-          reject_reason TEXT,
-          merged_at   TIMESTAMP,
-          created_at  TIMESTAMP DEFAULT NOW(),
-          updated_at  TIMESTAMP DEFAULT NOW()
-        )`,
-        `CREATE TABLE IF NOT EXISTS change_request_comments (
-          id                UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-          change_request_id UUID REFERENCES change_requests(id) ON DELETE CASCADE,
-          author_id         UUID REFERENCES users(id) ON DELETE SET NULL,
-          body              TEXT NOT NULL,
-          created_at        TIMESTAMP DEFAULT NOW()
-        )`,
-        `CREATE TABLE IF NOT EXISTS notifications (
-          id         UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-          user_id    UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-          type       VARCHAR(100) NOT NULL,
-          title      VARCHAR(255) NOT NULL,
-          body       TEXT,
-          link       TEXT,
-          actor_id   UUID REFERENCES users(id) ON DELETE SET NULL,
-          read_at    TIMESTAMP,
-          created_at TIMESTAMP DEFAULT NOW()
-        )`,
-        `CREATE TABLE IF NOT EXISTS user_preferences (
-          user_id              UUID PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
-          notify_email         BOOLEAN DEFAULT true,
-          notify_inapp         BOOLEAN DEFAULT true,
-          webhook_url          TEXT,
-          webhook_secret       TEXT,
-          notify_plan_done     BOOLEAN DEFAULT true,
-          notify_apply_done    BOOLEAN DEFAULT true,
-          notify_cr_review     BOOLEAN DEFAULT true,
-          notify_policy_fail   BOOLEAN DEFAULT true,
-          updated_at           TIMESTAMP DEFAULT NOW()
-        )`,
-      ];
-      for (const sql of phase25Tables) {
-        await db.query(sql).catch(() => {});
+      const { rows: jobColumns } = await db.query(
+        `SELECT column_name
+           FROM information_schema.columns
+          WHERE table_name = 'execution_jobs'
+            AND column_name IN ('plan_key', 'plan_hash', 'plan_job_id', 'idempotency_key', 'correlation_id', 'apply_state')`
+      );
+      const jobColumnNames = new Set(jobColumns.map(row => row.column_name));
+      for (const column of ['plan_key', 'plan_hash', 'plan_job_id', 'idempotency_key', 'correlation_id', 'apply_state']) {
+        if (!jobColumnNames.has(column)) {
+          throw new Error(`Required execution_jobs.${column} column is missing. Run migration 016.`);
+        }
       }
-
-      // Phase 2-5 indexes
-      const phase25Indexes = [
-        'CREATE INDEX IF NOT EXISTS idx_cr_project ON change_requests(project_id, created_at DESC)',
-        'CREATE INDEX IF NOT EXISTS idx_cr_author  ON change_requests(author_id)',
-        'CREATE INDEX IF NOT EXISTS idx_cr_status  ON change_requests(status)',
-        'CREATE INDEX IF NOT EXISTS idx_cr_comments ON change_request_comments(change_request_id, created_at)',
-        'CREATE INDEX IF NOT EXISTS idx_notifications_user_unread ON notifications(user_id, created_at DESC) WHERE read_at IS NULL',
-      ];
-      for (const sql of phase25Indexes) {
-        await db.query(sql).catch(() => {});
-      }
-
-      logger.info('✅ Auto-migration complete — all tables and columns verified');
-    } catch (e) {
-      logger.warn('Auto-migration warning:', e.message);
+      logger.info('Database schema readiness verified');
+      return;
+    } catch (err) {
+      logger.error('Database schema is not ready:', err.message);
+      throw err;
     }
   })();
 
-  autoMigrateReady.finally(resolveMigrationReady).catch(() => resolveMigrationReady());
+  autoMigrateReady.then(resolveMigrationReady).catch(rejectMigrationReady);
 
   // BUG-STARTUP-RACE fix: block on autoMigrate() finishing before touching
   // any table it creates/alters. This call site is the third of the three

@@ -115,6 +115,13 @@ API.interceptors.response.use(
       err.code === 'ECONNABORTED' ||
       (err.response && [429, 502, 503].includes(err.response.status));
 
+    // POST/PUT/PATCH/DELETE calls can have side effects. Never replay them
+    // automatically: callers must use explicit idempotency keys or resubmit.
+    const method = String(config.method || 'get').toLowerCase();
+    if (['post', 'put', 'patch', 'delete'].includes(method)) {
+      return Promise.reject(err);
+    }
+
     // BUG-018 fix: the health check previously skipped retries by pre-seeding
     // _retryCount: MAX_RETRIES — an off-by-one hack that silently broke whenever
     // MAX_RETRIES changed. Use an explicit _skipRetry flag instead so the intent
@@ -180,6 +187,15 @@ function assertProjectId(id) {
 // domain, without any hardcoded addresses.
 // nginx proxies /ws/... to the backend container (see nginx.conf).
 function getWsBase() {
+  if (BASE_URL) {
+    try {
+      const apiUrl = new URL(BASE_URL, window.location.origin);
+      const proto = apiUrl.protocol === 'https:' ? 'wss:' : 'ws:';
+      return `${proto}//${apiUrl.host}`;
+    } catch {
+      // Fall through to same-origin behavior for malformed configuration.
+    }
+  }
   const proto = window.location.protocol === 'https:' ? 'wss' : 'ws';
   return `${proto}://${window.location.host}`;
 }
@@ -201,7 +217,13 @@ export const projectsAPI = {
   create:        (data)            => API.post('/api/projects', data),
   update:        (id, data)        => assertProjectId(id) ?? API.put(`/api/projects/${id}`, data),
   delete:        (id)              => assertProjectId(id) ?? API.delete(`/api/projects/${id}`),
-  saveResources: (id, resources, full_hcl) => assertProjectId(id) ?? API.post(`/api/projects/${id}/resources`, { resources, full_hcl }), // BUG-005 fix: pass full_hcl so backend persists complete HCL
+  saveResources: (id, resources, full_hcl, expectedRevision) =>
+    assertProjectId(id) ??
+    API.post(`/api/projects/${id}/resources`, {
+      resources,
+      full_hcl,
+      ...(expectedRevision !== undefined ? { expected_revision: expectedRevision } : {}),
+    }),
   getVersions:   (id)              => assertProjectId(id) ?? API.get(`/api/projects/${id}/versions`),
   saveVersion:   (id, data)        => assertProjectId(id) ?? API.post(`/api/projects/${id}/versions`, data),
   // Team members
@@ -233,12 +255,22 @@ export const terraformAPI = {
   // Always returns { jobId, status: 'queued', wsUrl } — never blocks. The
   // caller should open connectJobWs(jobId) to stream live logs and the final
   // outcome (success/failure + plan_summary + checkov_summary).
-  apply: (hcl, projectId, runner = 'auto', changeRequestId = null) =>
+  apply: (
+    hcl,
+    projectId,
+    runner = 'auto',
+    changeRequestId = null,
+    planJobId = null,
+    idempotencyKey = null
+  ) =>
     API.post('/api/terraform/apply', {
       hcl,
       project_id: projectId,
       runner,
+      plan_job_id: planJobId,
       ...(changeRequestId ? { change_request_id: changeRequestId } : {}),
+    }, {
+      ...(idempotencyKey ? { headers: { 'Idempotency-Key': idempotencyKey } } : {}),
     }),
 };
 
@@ -403,11 +435,16 @@ export const githubAPI = {
   connection: () => API.get('/api/github/connection'),
   saveConnection: (token) => API.put('/api/github/connection', { token }),
   deleteConnection: () => API.delete('/api/github/connection'),
+  projectConnection: (projectId) => API.get(`/api/github/projects/${projectId}/connection`),
+  saveProjectConnection: (projectId, token) => API.put(`/api/github/projects/${projectId}/connection`, { token }),
+  deleteProjectConnection: (projectId) => API.delete(`/api/github/projects/${projectId}/connection`),
   repos: (params = {}) => API.get('/api/github/repos', { params }),
   pulls: (owner, repo, state = 'open') =>
     API.get(`/api/github/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/pulls`, { params: { state } }),
-  reviewPull: (owner, repo, number, post = false) =>
-    API.post(`/api/github/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/pulls/${number}/review`, { post }),
+  reviewPull: (owner, repo, number, post = false, projectId) =>
+    API.post(`/api/github/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/pulls/${number}/review`, { post, projectId }),
+  pushProjectBranch: (projectId, body) =>
+    API.post(`/api/github/projects/${projectId}/push`, body),
   openProjectPullRequest: (projectId, body) =>
     API.post(`/api/github/projects/${projectId}/pull-request`, body),
 };

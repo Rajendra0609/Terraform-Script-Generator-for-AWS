@@ -27,10 +27,8 @@
  *     return handleDbError(e, res, 'Failed to save project');
  *   }
  */
-const crypto = require('crypto');
-
 function handleDbError(err, res, publicMessage, statusCode = 500) {
-  const correlationId = crypto.randomBytes(6).toString('hex');
+  const correlationId = res.req?.correlationId || 'unknown';
   // Full detail server-side only — this is the ONE place it's safe to log
   // e.message/e.stack, because it never reaches the HTTP response.
   console.error(`[error:${correlationId}]`, err && err.stack ? err.stack : err);

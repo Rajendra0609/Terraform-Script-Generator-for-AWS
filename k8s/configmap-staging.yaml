@@ -1,0 +1,21 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: tfgen-config
+  namespace: tfgen
+data:
+  APP_ENV: "staging"
+  APP_VERSION: "v0.0.4"
+  NODE_ENV: "production"
+  PORT: "4000"
+  HOST: "0.0.0.0"
+  CORS_ORIGIN: "https://staging.example.com"
+  FRONTEND_URL: "https://staging.example.com"
+  PUBLIC_URL: "https://staging.example.com"
+  OAUTH_REDIRECT_BASE: "https://staging.example.com"
+  LOG_LEVEL: "info"
+  OTEL_ENABLED: "false"
+  OTEL_EXPORTER_OTLP_ENDPOINT: "http://jaeger:4318"
+  OTEL_TRACES_SAMPLER_RATIO: "1"
+  METRICS_PORT: "9464"
+  TERRAFORM_RUNNER_MODE: "local"

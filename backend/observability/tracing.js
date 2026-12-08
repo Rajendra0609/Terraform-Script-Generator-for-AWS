@@ -36,6 +36,7 @@
  */
 
 require('dotenv').config(); // safe/idempotent if server.js also calls this
+const { APP_VERSION, APP_ENV } = require('../config/release');
 
 const OTEL_ENABLED = /^true$/i.test(process.env.OTEL_ENABLED || '');
 
@@ -62,9 +63,6 @@ if (!OTEL_ENABLED) {
     const ATTR_SERVICE_VERSION = semconv.ATTR_SERVICE_VERSION || 'service.version';
     const ATTR_DEPLOYMENT_ENV  = semconv.ATTR_DEPLOYMENT_ENVIRONMENT || 'deployment.environment';
 
-    let pkgVersion = '0.0.0';
-    try { pkgVersion = require('../package.json').version || pkgVersion; } catch (_) { /* non-fatal */ }
-
     const otlpEndpoint = process.env.OTEL_EXPORTER_OTLP_ENDPOINT || 'http://localhost:4318';
     // OTLPTraceExporter (HTTP) wants the full signal path; accept either a
     // bare collector origin (append /v1/traces) or an already-complete URL.
@@ -77,8 +75,8 @@ if (!OTEL_ENABLED) {
     const sdk = new NodeSDK({
       resource: resourceFromAttributes({
         [ATTR_SERVICE_NAME]:    process.env.OTEL_SERVICE_NAME || 'tfgen-backend',
-        [ATTR_SERVICE_VERSION]: pkgVersion,
-        [ATTR_DEPLOYMENT_ENV]:  process.env.NODE_ENV || 'development',
+        [ATTR_SERVICE_VERSION]: APP_VERSION,
+        [ATTR_DEPLOYMENT_ENV]:  APP_ENV,
       }),
       traceExporter: new OTLPTraceExporter({ url: tracesUrl }),
       sampler: new ParentBasedSampler({ root: new TraceIdRatioBasedSampler(Number.isFinite(sampleRatio) ? sampleRatio : 1) }),

@@ -314,6 +314,12 @@ router.post('/generate/batch', optionalAuth, (req, res) => {
   if (!Array.isArray(service_types) || service_types.length === 0) {
     return res.status(400).json({ error: 'service_types array required' });
   }
+  if (service_types.length > 100) {
+    return res.status(400).json({ error: 'At most 100 service types can be generated at once' });
+  }
+  if (service_types.some(st => typeof st !== 'string' || st.length > 100)) {
+    return res.status(400).json({ error: 'Each service_type must be a string at most 100 characters' });
+  }
 
   const results = service_types.map(st => {
     const rt = SERVICE_TO_RESOURCE[st] || 'default';

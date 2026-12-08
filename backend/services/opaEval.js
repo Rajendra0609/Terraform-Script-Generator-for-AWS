@@ -282,14 +282,39 @@ async function evaluateAllPolicies(db, planResult, resources) {
       policies.map(p => evaluatePolicy(p, planResult, resources))
     );
 
+    const evalErrors = results.filter(r => r.error);
+    if (evalErrors.length > 0) {
+      const failClosed = process.env.POLICY_FAIL_CLOSED !== 'false';
+      if (failClosed) {
+        return {
+          passed: false,
+          blocked: true,
+          results,
+          error: evalErrors.map(r => r.error).join('; '),
+        };
+      }
+      return {
+        passed: false,
+        blocked: false,
+        results,
+        error: evalErrors.map(r => r.error).join('; '),
+      };
+    }
+
     const failures = results.filter(r => !r.passed);
     const blocked  = failures.some(r => r.policy.blocks_plan);
 
     return { passed: failures.length === 0, blocked, results };
   } catch (err) {
     console.error('[opa] evaluateAllPolicies error:', err.message);
-    // Non-fatal: if policy eval fails, log and allow plan to proceed
-    return { passed: true, blocked: false, results: [], error: err.message };
+    const failClosed = process.env.POLICY_FAIL_CLOSED !== 'false';
+    return {
+      passed: false,
+      blocked: failClosed,
+      results: [],
+      error: err.message,
+      failClosed,
+    };
   }
 }
 

@@ -9,21 +9,30 @@
 const db = require('../db/connection');
 
 let schemaReady = null;
+let projectSchemaReady = null;
 
 /** Idempotent, memoised: creates the table on first use in this process. */
 function ensureSchema() {
   if (!schemaReady) {
-    schemaReady = db.query(`
-      CREATE TABLE IF NOT EXISTS github_connections (
-        user_id         UUID PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
-        encrypted_token TEXT NOT NULL,
-        login           VARCHAR(255) NOT NULL,
-        scopes          TEXT,
-        created_at      TIMESTAMP NOT NULL DEFAULT NOW(),
-        updated_at      TIMESTAMP NOT NULL DEFAULT NOW()
-      )`).catch((err) => { schemaReady = null; throw err; });
+    schemaReady = db.query("SELECT to_regclass('github_connections') AS reg")
+      .then(({ rows }) => {
+        if (!rows[0]?.reg) throw new Error('GitHub connection schema is missing. Run database migrations.');
+      })
+      .catch((err) => { schemaReady = null; throw err; });
   }
   return schemaReady;
+}
+
+/** Project-level connection managed by the project owner or a system admin. */
+function ensureProjectSchema() {
+  if (!projectSchemaReady) {
+    projectSchemaReady = db.query("SELECT to_regclass('github_project_connections') AS reg")
+      .then(({ rows }) => {
+        if (!rows[0]?.reg) throw new Error('GitHub project schema is missing. Run database migrations.');
+      })
+      .catch((err) => { projectSchemaReady = null; throw err; });
+  }
+  return projectSchemaReady;
 }
 
 async function saveConnection(userId, token, viewer) {
@@ -70,4 +79,65 @@ async function deleteConnection(userId) {
   return res.rowCount > 0;
 }
 
-module.exports = { ensureSchema, saveConnection, getConnectionMeta, getConnection, deleteConnection };
+async function saveProjectConnection(projectId, userId, token, viewer) {
+  await ensureProjectSchema();
+  const { encrypt } = require('../utils/awsCrypto');
+  await db.query(
+    `INSERT INTO github_project_connections
+       (project_id, encrypted_token, login, scopes, created_by, created_at, updated_at)
+     VALUES ($1, $2, $3, $4, $5, NOW(), NOW())
+     ON CONFLICT (project_id) DO UPDATE
+       SET encrypted_token = EXCLUDED.encrypted_token,
+           login = EXCLUDED.login,
+           scopes = EXCLUDED.scopes,
+           created_by = EXCLUDED.created_by,
+           updated_at = NOW()`,
+    [projectId, encrypt(token), viewer.login, viewer.scopes || null, userId]
+  );
+}
+
+async function getProjectConnectionMeta(projectId) {
+  await ensureProjectSchema();
+  const { rows } = await db.query(
+    'SELECT login, scopes, created_by, created_at, updated_at FROM github_project_connections WHERE project_id = $1',
+    [projectId]
+  );
+  if (!rows[0]) return null;
+  return {
+    login: rows[0].login,
+    scopes: rows[0].scopes,
+    createdBy: rows[0].created_by,
+    connectedAt: rows[0].created_at,
+    updatedAt: rows[0].updated_at,
+  };
+}
+
+async function getProjectConnection(projectId) {
+  await ensureProjectSchema();
+  const { rows } = await db.query(
+    'SELECT encrypted_token, login FROM github_project_connections WHERE project_id = $1',
+    [projectId]
+  );
+  if (!rows[0]) return null;
+  const { decrypt } = require('../utils/awsCrypto');
+  return { token: decrypt(rows[0].encrypted_token), login: rows[0].login };
+}
+
+async function deleteProjectConnection(projectId) {
+  await ensureProjectSchema();
+  const res = await db.query('DELETE FROM github_project_connections WHERE project_id = $1', [projectId]);
+  return res.rowCount > 0;
+}
+
+module.exports = {
+  ensureSchema,
+  saveConnection,
+  getConnectionMeta,
+  getConnection,
+  deleteConnection,
+  ensureProjectSchema,
+  saveProjectConnection,
+  getProjectConnectionMeta,
+  getProjectConnection,
+  deleteProjectConnection,
+};

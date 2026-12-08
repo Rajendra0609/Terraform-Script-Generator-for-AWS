@@ -280,6 +280,12 @@ router.post('/readme', authMiddleware, (req, res) => {
   } = req.body;
 
   if (!validateExportInputs({ awsRegion }, res)) return;
+  if (!Array.isArray(resources) || resources.length > 500) {
+    return res.status(400).json({ error: 'resources must be an array of at most 500 entries' });
+  }
+  if (costEstimate !== null && (!Number.isFinite(Number(costEstimate)) || Number(costEstimate) < 0)) {
+    return res.status(400).json({ error: 'costEstimate must be a non-negative number' });
+  }
 
   // Sanitize free-text fields before embedding in Markdown
   const safeProjectName = sanitizeFreeText(projectName, 100);
@@ -287,7 +293,9 @@ router.post('/readme', authMiddleware, (req, res) => {
   const safeEnvironment = sanitizeFreeText(environment, 50);
 
   const resourceTable = resources.map(r =>
-    `| \`${sanitizeFreeText(r.service_type || r.label, 60)}\` | ${sanitizeFreeText(r.resource_name || r.config?.name || r.label || '-', 60)} | ${r.is_module ? 'Module' : 'Resource'} |`
+    r && typeof r === 'object'
+      ? `| \`${sanitizeFreeText(r.service_type || r.label, 60)}\` | ${sanitizeFreeText(r.resource_name || r.config?.name || r.label || '-', 60)} | ${r.is_module ? 'Module' : 'Resource'} |`
+      : '| — | — | — |'
   ).join('\n');
 
   const readme = `# ${safeProjectName}

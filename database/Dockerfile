@@ -26,6 +26,10 @@ COPY 011_phases_2_5_governance_collab_notifications.sql /docker-entrypoint-initd
 COPY 012_security_hardening_c11_c13.sql /docker-entrypoint-initdb.d/12-security_hardening_c11_c13.sql
 COPY 013_github_connections.sql /docker-entrypoint-initdb.d/13-github-connections.sql
 COPY 014_aws_session_token.sql /docker-entrypoint-initdb.d/14-aws-session-token.sql
+COPY 015_project_github_connections.sql /docker-entrypoint-initdb.d/15-project-github-connections.sql
+COPY 016_production_controls.sql /docker-entrypoint-initdb.d/16-production-controls.sql
+COPY 017_production_template_fixes.sql /docker-entrypoint-initdb.d/17-production-template-fixes.sql
+COPY 018_all_aws_template_policies.sql /docker-entrypoint-initdb.d/18-all-aws-template-policies.sql
 
 # Standalone HEALTHCHECK (docker-compose.yml already defines an equivalent
 # check, which takes precedence there — this makes the image self-checking

@@ -226,22 +226,12 @@ router.post('/credentials', authMiddleware, audit('aws.credentials.save'), async
       ? encrypt(session_token.trim())
       : null;
 
-    // Auto-create the credentials table if it doesn't exist (safety net for DBs
-    // that haven't run the latest migration).
-    await db.query(`
-      CREATE TABLE IF NOT EXISTS user_aws_credentials (
-        id              UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-        user_id         UUID REFERENCES users(id) ON DELETE CASCADE UNIQUE,
-        aws_region      VARCHAR(50)  NOT NULL DEFAULT '${DEFAULT_AWS_REGION}',
-        access_key_id   TEXT         NOT NULL,
-        secret_key_enc  TEXT         NOT NULL,
-        session_token_enc TEXT,
-        label           VARCHAR(255) DEFAULT 'My AWS Account',
-        verified_at     TIMESTAMP,
-        created_at      TIMESTAMP DEFAULT NOW(),
-        updated_at      TIMESTAMP DEFAULT NOW()
-      )
-    `).catch(() => {}); // table likely exists already
+    const { rows: credentialTables } = await db.query(
+      "SELECT to_regclass('user_aws_credentials') AS reg"
+    );
+    if (!credentialTables[0]?.reg) {
+      throw new Error('AWS credentials schema is missing. Run database migrations.');
+    }
 
     await db.query(
       `INSERT INTO user_aws_credentials(user_id,aws_region,access_key_id,secret_key_enc,session_token_enc,label,verified_at,created_at,updated_at)

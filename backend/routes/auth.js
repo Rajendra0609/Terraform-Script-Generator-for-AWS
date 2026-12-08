@@ -5,6 +5,7 @@ const crypto = require('crypto');
 const db = require('../db/connection');
 const {
   authMiddleware,
+  authMiddlewareAllowUnverified,
   signAccessToken,
   signRefreshToken,
   JWT_REFRESH_SECRET,
@@ -26,73 +27,29 @@ let authSchemaPromise = null;
 async function ensureAuthSchema() {
   if (authSchemaPromise) return authSchemaPromise;
   authSchemaPromise = (async () => {
-    await db.query(`
-      CREATE TABLE IF NOT EXISTS users (
-        id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-        email VARCHAR(255) UNIQUE NOT NULL,
-        password_hash TEXT NOT NULL,
-        role VARCHAR(50) DEFAULT 'user',
-        created_at TIMESTAMP DEFAULT NOW()
-      )
-    `).catch(() => {});
-    const columns = [
-      'ALTER TABLE users ADD COLUMN IF NOT EXISTS reset_token TEXT',
-      'ALTER TABLE users ADD COLUMN IF NOT EXISTS reset_token_expires_at TIMESTAMP',
-      'ALTER TABLE users ADD COLUMN IF NOT EXISTS email_verified BOOLEAN NOT NULL DEFAULT false',
-      'ALTER TABLE users ADD COLUMN IF NOT EXISTS email_verify_token TEXT',
-      'ALTER TABLE users ADD COLUMN IF NOT EXISTS email_verify_token_expires_at TIMESTAMP',
-      'ALTER TABLE users ADD COLUMN IF NOT EXISTS oauth_provider VARCHAR(50)',
-      'ALTER TABLE users ADD COLUMN IF NOT EXISTS oauth_subject TEXT',
-      'ALTER TABLE users ADD COLUMN IF NOT EXISTS display_name VARCHAR(255)',
-      'ALTER TABLE users ADD COLUMN IF NOT EXISTS avatar_url TEXT',
-      'ALTER TABLE users ADD COLUMN IF NOT EXISTS last_login_at TIMESTAMP',
-    ];
-    for (const sql of columns) await db.query(sql).catch(() => {});
-    await db.query(`
-      CREATE TABLE IF NOT EXISTS refresh_tokens (
-        id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-        user_id UUID REFERENCES users(id) ON DELETE CASCADE,
-        token_hash TEXT NOT NULL,
-        expires_at TIMESTAMP NOT NULL,
-        revoked BOOLEAN DEFAULT false,
-        created_at TIMESTAMP DEFAULT NOW()
-      )
-    `).catch(() => {});
+    const { rows } = await db.query(
+      `SELECT to_regclass('users') AS users_reg,
+              to_regclass('refresh_tokens') AS refresh_reg`
+    );
+    if (!rows[0]?.users_reg || !rows[0]?.refresh_reg) {
+      throw new Error('Authentication schema is missing. Run database migrations before starting TFGen.');
+    }
   })();
   return authSchemaPromise;
 }
 
-// SECURITY FIX (C-11): ADMIN_BOOTSTRAP_TOKEN gates the ONLY remaining path
-// by which the public, unauthenticated /register endpoint can mint an
-// admin account. If unset (the default), NO ONE can become admin through
-// this endpoint — operators must use `node scripts/create-admin.js` instead
-// (see that script for why a dedicated CLI path is safer than any public
-// HTTP endpoint). Deliberately has no default/fallback value — same
-// fail-safe pattern as JWT_SECRET in middleware/auth.js, except the
-// "insecure" state here is simply "feature disabled", not a crash, since
-// admin bootstrap is optional.
-const ADMIN_BOOTSTRAP_TOKEN = process.env.ADMIN_BOOTSTRAP_TOKEN || null;
-
-function constantTimeEqual(a, b) {
-  const bufA = Buffer.from(String(a));
-  const bufB = Buffer.from(String(b));
-  if (bufA.length !== bufB.length) {
-    // Still run a comparison of equal length to avoid a length-based timing
-    // signal, then report false.
-    crypto.timingSafeEqual(bufA, Buffer.alloc(bufA.length));
-    return false;
-  }
-  return crypto.timingSafeEqual(bufA, bufB);
-}
-
 // ─── Register ────────────────────────────────────────────────────────────────
 router.post('/register', async (req, res) => {
-  const { email, password, adminBootstrapToken } = req.body;
+  const { email, password } = req.body;
   if (!email || !password) return res.status(400).json({ error: 'Email and password required' });
-  if (typeof email !== 'string' || email.length > 254) {
+  if (typeof email !== 'string' || typeof password !== 'string') {
+    return res.status(400).json({ error: 'Email and password must be strings' });
+  }
+  const normalizedEmail = email.trim().toLowerCase();
+  if (normalizedEmail.length > 254) {
     return res.status(400).json({ error: 'Email address is too long (maximum 254 characters)' });
   }
-  if (!EMAIL_RE.test(email)) return res.status(400).json({ error: 'Invalid email format' });
+  if (!EMAIL_RE.test(normalizedEmail)) return res.status(400).json({ error: 'Invalid email format' });
   if (password.length < PASSWORD_MIN_LENGTH) {
     return res.status(400).json({ error: `Password must be at least ${PASSWORD_MIN_LENGTH} characters` });
   }
@@ -104,7 +61,6 @@ router.post('/register', async (req, res) => {
   const passwordError = await validatePassword(password);
   if (passwordError) return res.status(400).json({ error: passwordError });
   try {
-    await ensureAuthSchema();
     await ensureAuthSchema();
     const salt = await bcrypt.genSalt(12);
     const password_hash = await bcrypt.hash(password, salt);
@@ -122,62 +78,44 @@ router.post('/register', async (req, res) => {
     const verifyTokenHash = hashToken(rawVerifyToken);
     const verifyExpires = new Date(Date.now() + 24 * 60 * 60 * 1000); // 24h
 
-    // SECURITY FIX (C-11): the count-check and insert used to be two
-    // separate, unlocked statements — a straightforward TOCTOU race letting
-    // two concurrent registrations both observe count===0 and both become
-    // admin. pg_advisory_xact_lock serialises this specific check-then-insert
-    // sequence for the lifetime of the transaction (auto-released on
-    // COMMIT/ROLLBACK) without taking a table-level lock that would block
-    // unrelated reads/writes to `users`.
+    // Serialise duplicate-check + insert so concurrent registrations for the
+    // same address cannot create duplicate rows.
     const user = await db.withTransaction(async (client) => {
       await client.query('SELECT pg_advisory_xact_lock($1)', [ADVISORY_LOCK_KEY]);
 
-      const existing = await client.query('SELECT id FROM users WHERE email = $1', [email.toLowerCase()]);
+      const existing = await client.query('SELECT id FROM users WHERE email = $1', [normalizedEmail]);
       if (existing.rows.length > 0) {
-        const err = new Error('Email already registered');
+        const err = new Error('Email is already registered. Sign in instead or use Forgot password.');
         err.statusCode = 409;
         throw err;
       }
 
-      const countResult = await client.query('SELECT COUNT(*) FROM users');
-      const isFirstUser = parseInt(countResult.rows[0].count, 10) === 0;
-
-      // SECURITY FIX (C-11): the first registered user no longer becomes
-      // admin unconditionally. Only when the operator has (a) actually set
-      // ADMIN_BOOTSTRAP_TOKEN in their own .env — no shipped default — AND
-      // (b) the registration request itself presented the matching token,
-      // does the first account become admin. Any registration that doesn't
-      // meet both conditions gets 'user', including the very first one — so
-      // an opportunistic bot that registers before the real operator gets
-      // nothing more than a normal account.
-      const wantsBootstrap = isFirstUser && ADMIN_BOOTSTRAP_TOKEN && adminBootstrapToken
-        && constantTimeEqual(adminBootstrapToken, ADMIN_BOOTSTRAP_TOKEN);
-      const assignedRole = wantsBootstrap ? 'admin' : 'user';
+      const assignedRole = 'user';
 
       const result = await client.query(
         `INSERT INTO users (email, password_hash, role, email_verified, email_verify_token, email_verify_token_expires_at)
          VALUES ($1, $2, $3, false, $4, $5)
          RETURNING id, email, role, email_verified, created_at`,
-        [email.toLowerCase(), password_hash, assignedRole, verifyTokenHash, verifyExpires]
+        [normalizedEmail, password_hash, assignedRole, verifyTokenHash, verifyExpires]
       );
       return result.rows[0];
     });
 
-    // Best-effort — never let a mail-server hiccup block registration.
-    try {
-      await sendVerificationEmail(email.toLowerCase(), rawVerifyToken);
-    } catch (mailErr) {
+    // Mail delivery is non-blocking: SMTP outages must not leave registration pending.
+    sendVerificationEmail(normalizedEmail, rawVerifyToken).catch((mailErr) => {
       console.error('[auth] failed to send verification email:', mailErr.message);
-    }
-
-    const { accessToken, refreshToken } = await issueTokens(user);
-    // BUG-008 fix: refresh token goes in an HttpOnly cookie, never in the response body.
-    // JS running in the page (including XSS) cannot read HttpOnly cookies.
-    setRefreshCookie(res, refreshToken);
+    });
     res.set('Cache-Control', 'no-store').set('Pragma', 'no-cache');
-    res.status(201).json({ token: accessToken, user: safeUser(user) });
+    res.status(201).json({
+      verificationRequired: true,
+      email: normalizedEmail,
+      user: safeUser(user),
+    });
   } catch (e) {
     if (e.statusCode === 409) return res.status(409).json({ error: e.message });
+    if (e.code === '23505') {
+      return res.status(409).json({ error: 'Email is already registered. Sign in instead or use Forgot password.' });
+    }
     console.error('[auth] register error:', e.message);
     res.status(500).json({ error: 'Registration failed' });
   }
@@ -198,7 +136,10 @@ router.get('/verify-email', async (req, res) => {
     const tokenHash = hashToken(token);
     const result = await db.query(
       `UPDATE users
-       SET email_verified = true, email_verify_token = NULL, email_verify_token_expires_at = NULL
+       SET email_verified=true,
+           email_verify_token=NULL,
+           email_verify_token_expires_at=NULL,
+           auth_session_version=COALESCE(auth_session_version,0)+1
        WHERE email_verify_token = $1 AND email_verify_token_expires_at > NOW()
        RETURNING id, email`,
       [tokenHash]
@@ -214,25 +155,37 @@ router.get('/verify-email', async (req, res) => {
 });
 
 // ─── Resend verification email ────────────────────────────────────────────────
-router.post('/resend-verification', authMiddleware, async (req, res) => {
+router.post('/resend-verification', async (req, res) => {
   try {
     await ensureAuthSchema();
+    const email = typeof req.body?.email === 'string'
+      ? req.body.email.trim().toLowerCase()
+      : '';
+    if (!email || !EMAIL_RE.test(email)) {
+      return res.status(400).json({ error: 'Valid email required' });
+    }
     const existing = await db.query(
-      'SELECT id, email, email_verified FROM users WHERE id = $1', [req.user.id]
+      'SELECT id, email, email_verified FROM users WHERE email=$1',
+      [email]
     );
-    if (!existing.rows.length) return res.status(404).json({ error: 'User not found' });
-    const user = existing.rows[0];
-    if (user.email_verified) return res.json({ success: true, alreadyVerified: true });
-
-    const rawVerifyToken = crypto.randomBytes(32).toString('hex');
-    const verifyTokenHash = hashToken(rawVerifyToken);
-    const verifyExpires = new Date(Date.now() + 24 * 60 * 60 * 1000);
-    await db.query(
-      'UPDATE users SET email_verify_token=$1, email_verify_token_expires_at=$2 WHERE id=$3',
-      [verifyTokenHash, verifyExpires, user.id]
-    );
-    await sendVerificationEmail(user.email, rawVerifyToken);
-    res.json({ success: true });
+    if (existing.rows.length) {
+      const user = existing.rows[0];
+      if (!user.email_verified) {
+        const rawVerifyToken = crypto.randomBytes(32).toString('hex');
+        const verifyTokenHash = hashToken(rawVerifyToken);
+        const verifyExpires = new Date(Date.now() + 24 * 60 * 60 * 1000);
+        await db.query(
+          'UPDATE users SET email_verify_token=$1, email_verify_token_expires_at=$2 WHERE id=$3',
+          [verifyTokenHash, verifyExpires, user.id]
+        );
+        try {
+          await sendVerificationEmail(user.email, rawVerifyToken);
+        } catch (mailErr) {
+          console.error('[auth] failed to resend verification email:', mailErr.message);
+        }
+      }
+    }
+    res.json({ success: true, delivery: 'requested' });
   } catch (e) {
     console.error('[auth] resend-verification error:', e.message);
     res.status(500).json({ error: 'Failed to resend verification email' });
@@ -243,18 +196,36 @@ router.post('/resend-verification', authMiddleware, async (req, res) => {
 router.post('/login', async (req, res) => {
   const { email, password } = req.body;
   if (!email || !password) return res.status(400).json({ error: 'Email and password required' });
+  if (typeof email !== 'string' || typeof password !== 'string') {
+    return res.status(400).json({ error: 'Email and password must be strings' });
+  }
+  const normalizedEmail = email.trim().toLowerCase();
   try {
     await ensureAuthSchema();
-    const result = await db.query('SELECT * FROM users WHERE email = $1', [email.toLowerCase()]);
+    const result = await db.query('SELECT * FROM users WHERE email = $1', [normalizedEmail]);
     if (!result.rows.length) return res.status(401).json({ error: 'Invalid credentials' });
     const user = result.rows[0];
+    if (user.suspended_at) {
+      return res.status(403).json({ error: 'This account has been suspended' });
+    }
     const valid = await bcrypt.compare(password, user.password_hash);
     if (!valid) return res.status(401).json({ error: 'Invalid credentials' });
+    if (!user.email_verified) {
+      return res.status(403).json({
+        error: 'Please verify your email address before signing in.',
+        code: 'EMAIL_NOT_VERIFIED',
+        verificationRequired: true,
+      });
+    }
     const { accessToken, refreshToken } = await issueTokens(user);
     // BUG-008 fix: refresh token in HttpOnly cookie only
     setRefreshCookie(res, refreshToken);
     res.set('Cache-Control', 'no-store').set('Pragma', 'no-cache');
-    res.json({ token: accessToken, user: safeUser(user) });
+    res.json({
+      token: accessToken,
+      user: safeUser(user),
+      must_change_password: !!user.must_change_password,
+    });
   } catch (e) {
     console.error('[auth] login error:', e.message);
     res.status(500).json({ error: 'Login failed' });
@@ -273,33 +244,84 @@ router.post('/refresh', async (req, res) => {
     // always signed HS256 (see signRefreshToken()).
     const payload = jwt.verify(refreshToken, JWT_REFRESH_SECRET, { algorithms: ['HS256'] });
     const tokenHash = hashToken(refreshToken);
-    const stored = await db.query(
-      `SELECT * FROM refresh_tokens WHERE user_id=$1 AND token_hash=$2 AND revoked=false AND expires_at>NOW()`,
-      [payload.id, tokenHash]
-    );
-    if (!stored.rows.length) {
-      clearRefreshCookie(res);
-      return res.status(401).json({ error: 'Refresh token invalid or expired' });
-    }
-    await db.query('UPDATE refresh_tokens SET revoked=true WHERE id=$1', [stored.rows[0].id]);
-    const userRes = await db.query('SELECT id, email, role FROM users WHERE id=$1', [payload.id]);
-    if (!userRes.rows.length) return res.status(401).json({ error: 'User not found' });
-    const { accessToken, refreshToken: newRT } = await issueTokens(userRes.rows[0]);
+    const rotated = await db.withTransaction(async (client) => {
+      const stored = await client.query(
+        `SELECT id FROM refresh_tokens
+          WHERE user_id=$1 AND token_hash=$2 AND revoked=false AND expires_at>NOW()
+          FOR UPDATE`,
+        [payload.id, tokenHash]
+      );
+      if (!stored.rows.length) {
+        const err = new Error('Refresh token invalid or expired');
+        err.statusCode = 401;
+        throw err;
+      }
+      await client.query('UPDATE refresh_tokens SET revoked=true WHERE id=$1', [stored.rows[0].id]);
+
+      const userRes = await client.query(
+        `SELECT id, email, role, email_verified, suspended_at, must_change_password,
+                COALESCE((to_jsonb(users)->>'auth_session_version')::integer, 0) AS auth_session_version
+           FROM users
+          WHERE id=$1`,
+        [payload.id]
+      );
+      if (!userRes.rows.length) {
+        const err = new Error('User not found');
+        err.statusCode = 401;
+        throw err;
+      }
+      const currentUser = userRes.rows[0];
+      if (currentUser.suspended_at) {
+        const err = new Error('This account has been suspended');
+        err.statusCode = 403;
+        throw err;
+      }
+      if (!currentUser.email_verified) {
+        const err = new Error('Email verification required');
+        err.statusCode = 403;
+        throw err;
+      }
+      if (
+        parseInt(payload.auth_session_version ?? 0, 10)
+        !== parseInt(currentUser.auth_session_version, 10)
+      ) {
+        const err = new Error('Session expired — please sign in again');
+        err.statusCode = 401;
+        throw err;
+      }
+
+      const accessToken = signAccessToken(currentUser);
+      const newRefreshToken = signRefreshToken(currentUser);
+      const expiresAt = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000);
+      await client.query(
+        'INSERT INTO refresh_tokens (user_id, token_hash, expires_at) VALUES ($1,$2,$3)',
+        [userRes.rows[0].id, hashToken(newRefreshToken), expiresAt]
+      );
+      return { accessToken, refreshToken: newRefreshToken };
+    });
     // Rotate the cookie with the new refresh token
-    setRefreshCookie(res, newRT);
+    setRefreshCookie(res, rotated.refreshToken);
     res.set('Cache-Control', 'no-store').set('Pragma', 'no-cache');
-    res.json({ token: accessToken });
+    res.json({ token: rotated.accessToken });
   } catch (e) {
     if (e.name === 'JsonWebTokenError' || e.name === 'TokenExpiredError') {
       clearRefreshCookie(res);
       return res.status(401).json({ error: 'Refresh token invalid or expired' });
+    }
+    if (e.statusCode === 401) {
+      clearRefreshCookie(res);
+      return res.status(401).json({ error: e.message });
+    }
+    if (e.statusCode === 403) {
+      clearRefreshCookie(res);
+      return res.status(403).json({ error: e.message, code: 'ACCOUNT_BLOCKED' });
     }
     res.status(500).json({ error: 'Token refresh failed' });
   }
 });
 
 // ─── Logout ───────────────────────────────────────────────────────────────────
-router.post('/logout', authMiddleware, async (req, res) => {
+router.post('/logout', authMiddlewareAllowUnverified, async (req, res) => {
   await ensureAuthSchema();
   // BUG-008 fix: read from HttpOnly cookie, then clear it
   const refreshToken = req.cookies?.refreshToken;
@@ -316,10 +338,13 @@ router.post('/logout', authMiddleware, async (req, res) => {
 });
 
 // ─── Get current user ─────────────────────────────────────────────────────────
-router.get('/me', authMiddleware, async (req, res) => {
+router.get('/me', authMiddlewareAllowUnverified, async (req, res) => {
   try {
     await ensureAuthSchema();
-    const result = await db.query('SELECT id, email, role, email_verified, created_at FROM users WHERE id=$1', [req.user.id]);
+    const result = await db.query(
+      'SELECT id, email, role, email_verified, must_change_password, created_at FROM users WHERE id=$1',
+      [req.user.id]
+    );
     if (!result.rows.length) return res.status(404).json({ error: 'User not found' });
     res.json(result.rows[0]);
   } catch (e) { res.status(500).json({ error: 'Failed to fetch user' }); }
@@ -330,7 +355,11 @@ router.get('/me', authMiddleware, async (req, res) => {
 // enumeration attacks (attacker cannot tell if an address is registered).
 router.post('/forgot-password', async (req, res) => {
   const { email } = req.body;
-  if (!email || !EMAIL_RE.test(email)) {
+  if (!email || typeof email !== 'string') {
+    return res.status(400).json({ error: 'Valid email required' });
+  }
+  const normalizedEmail = email.trim().toLowerCase();
+  if (!EMAIL_RE.test(normalizedEmail)) {
     return res.status(400).json({ error: 'Valid email required' });
   }
   try {
@@ -344,12 +373,16 @@ router.post('/forgot-password', async (req, res) => {
     // row so we never leak whether the address exists through timing or mail.
     const updateResult = await db.query(
       'UPDATE users SET reset_token=$1, reset_token_expires_at=$2 WHERE email=$3 RETURNING id',
-      [tokenHash, expires, email.toLowerCase()]
+      [tokenHash, expires, normalizedEmail]
     );
     // Send the reset email only when the UPDATE matched a registered address.
+    const startedAt = Date.now();
     if (updateResult.rows.length > 0) {
       try {
-        await sendPasswordReset(email.toLowerCase(), rawToken);
+        await Promise.race([
+          sendPasswordReset(normalizedEmail, rawToken),
+          new Promise(resolve => setTimeout(resolve, 750)),
+        ]);
         console.info(`[auth] password reset email sent to ${email}`);
       } catch (mailErr) {
         // Log but never bubble mail errors to the client — they still get 200.
@@ -357,6 +390,10 @@ router.post('/forgot-password', async (req, res) => {
       }
     } else {
       console.info(`[auth] password reset requested for unknown address ${email} — silently ignored`);
+    }
+    const elapsed = Date.now() - startedAt;
+    if (elapsed < 750) {
+      await new Promise(resolve => setTimeout(resolve, 750 - elapsed));
     }
     res.json({ success: true });
   } catch (e) {
@@ -370,6 +407,9 @@ router.post('/reset-password', async (req, res) => {
   const { token, password } = req.body;
   if (!token || !password) {
     return res.status(400).json({ error: 'Token and new password required' });
+  }
+  if (typeof token !== 'string' || typeof password !== 'string') {
+    return res.status(400).json({ error: 'Token and password must be strings' });
   }
   if (password.length < PASSWORD_MIN_LENGTH) {
     return res.status(400).json({ error: `Password must be at least ${PASSWORD_MIN_LENGTH} characters` });
@@ -411,7 +451,12 @@ router.post('/reset-password', async (req, res) => {
       );
       await client.query(
         `UPDATE users
-         SET password_hash=$1, reset_token=NULL, reset_token_expires_at=NULL
+         SET password_hash=$1,
+             reset_token=NULL,
+             reset_token_expires_at=NULL,
+             email_verified=true,
+             must_change_password=false,
+             auth_session_version=COALESCE(auth_session_version,0)+1
          WHERE id=$2`,
         [password_hash, locked.rows[0].id]
       );
@@ -426,8 +471,101 @@ router.post('/reset-password', async (req, res) => {
   }
 });
 
+// ─── Change password ────────────────────────────────────────────────────────
+router.post('/change-password', authMiddlewareAllowUnverified, async (req, res) => {
+  const { currentPassword, newPassword } = req.body;
+  if (!currentPassword || !newPassword) {
+    return res.status(400).json({ error: 'Current password and new password required' });
+  }
+  if (typeof currentPassword !== 'string' || typeof newPassword !== 'string') {
+    return res.status(400).json({ error: 'Passwords must be strings' });
+  }
+  if (newPassword.length < PASSWORD_MIN_LENGTH) {
+    return res.status(400).json({ error: `Password must be at least ${PASSWORD_MIN_LENGTH} characters` });
+  }
+  if (currentPassword === newPassword) {
+    return res.status(400).json({ error: 'New password must be different from the current password' });
+  }
+
+  const passwordError = await validatePassword(newPassword);
+  if (passwordError) return res.status(400).json({ error: passwordError });
+
+  try {
+    await ensureAuthSchema();
+    const existing = await db.query(
+      `SELECT id, email, password_hash, role, email_verified, must_change_password,
+              COALESCE((to_jsonb(users)->>'auth_session_version')::integer, 0) AS auth_session_version
+         FROM users
+        WHERE id=$1`,
+      [req.user.id]
+    );
+    if (!existing.rows.length) {
+      return res.status(404).json({ error: 'User not found' });
+    }
+    const user = existing.rows[0];
+    if (!user.password_hash || !(await bcrypt.compare(currentPassword, user.password_hash))) {
+      return res.status(400).json({ error: 'Current password is incorrect' });
+    }
+
+    const salt = await bcrypt.genSalt(12);
+    const passwordHash = await bcrypt.hash(newPassword, salt);
+    const updated = await db.withTransaction(async (client) => {
+      const locked = await client.query(
+        `SELECT id FROM users WHERE id=$1 FOR UPDATE`,
+        [req.user.id]
+      );
+      if (!locked.rows.length) {
+        const err = new Error('User not found');
+        err.statusCode = 404;
+        throw err;
+      }
+      await client.query(
+        'UPDATE refresh_tokens SET revoked=true WHERE user_id=$1',
+        [req.user.id]
+      );
+      const result = await client.query(
+        `UPDATE users
+            SET password_hash=$1,
+                must_change_password=false,
+                reset_token=NULL,
+                reset_token_expires_at=NULL,
+                auth_session_version=COALESCE(auth_session_version,0)+1
+          WHERE id=$2
+          RETURNING id, email, role, email_verified, must_change_password,
+                    COALESCE((to_jsonb(users)->>'auth_session_version')::integer, 0) AS auth_session_version,
+                    created_at`,
+        [passwordHash, req.user.id]
+      );
+      return result.rows[0];
+    });
+
+    const { accessToken, refreshToken } = await issueTokens(updated);
+    setRefreshCookie(res, refreshToken);
+    res.set('Cache-Control', 'no-store').set('Pragma', 'no-cache');
+    res.json({
+      success: true,
+      token: accessToken,
+      user: safeUser(updated),
+      must_change_password: false,
+    });
+  } catch (e) {
+    if (e.statusCode === 404) return res.status(404).json({ error: e.message });
+    console.error('[auth] change-password error:', e.message);
+    res.status(500).json({ error: 'Password change failed' });
+  }
+});
+
 // ─── Helpers ──────────────────────────────────────────────────────────────────
-function safeUser(u) { return { id: u.id, email: u.email, role: u.role, email_verified: !!u.email_verified, created_at: u.created_at }; }
+function safeUser(u) {
+  return {
+    id: u.id,
+    email: u.email,
+    role: u.role,
+    email_verified: !!u.email_verified,
+    must_change_password: !!u.must_change_password,
+    created_at: u.created_at,
+  };
+}
 function hashToken(token) { return crypto.createHash('sha256').update(token).digest('hex'); }
 
 // BUG-008 fix: centralised helper that always sets the cookie with security flags
@@ -454,18 +592,10 @@ function clearRefreshCookie(res) {
 let _refreshTableChecked = false;
 async function ensureRefreshTable() {
   if (_refreshTableChecked) return;
-  await db.query(`
-    CREATE TABLE IF NOT EXISTS refresh_tokens (
-      id         UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-      user_id    UUID REFERENCES users(id) ON DELETE CASCADE,
-      token_hash TEXT      NOT NULL,
-      expires_at TIMESTAMP NOT NULL,
-      revoked    BOOLEAN   DEFAULT false,
-      created_at TIMESTAMP DEFAULT NOW()
-    )
-  `).catch(() => {});
-  await db.query('CREATE INDEX IF NOT EXISTS idx_refresh_tokens_user ON refresh_tokens(user_id)').catch(() => {});
-  await db.query('CREATE INDEX IF NOT EXISTS idx_refresh_tokens_hash ON refresh_tokens(token_hash)').catch(() => {});
+  const { rows } = await db.query("SELECT to_regclass('refresh_tokens') AS reg");
+  if (!rows[0]?.reg) {
+    throw new Error('Refresh-token schema is missing. Run database migrations.');
+  }
   _refreshTableChecked = true;
 }
 

@@ -3,10 +3,7 @@
 /**
  * scripts/create-admin.js
  *
- * SECURITY FIX (C-11): a dedicated, operator-run CLI path for creating (or
- * promoting) an admin account — the alternative the audit report offered to
- * the ADMIN_BOOTSTRAP_TOKEN approach already implemented in
- * backend/routes/auth.js's POST /register:
+ * Operator-run CLI path for creating (or promoting) an admin account:
  *
  *   "Or seed the admin account explicitly via a dedicated CLI/migration
  *    script, not the public HTTP API."
@@ -108,6 +105,14 @@ Usage:
   }
 
   try {
+    await db.query(
+      `ALTER TABLE users
+         ADD COLUMN IF NOT EXISTS must_change_password BOOLEAN NOT NULL DEFAULT false`
+    );
+    await db.query(
+      `ALTER TABLE users
+         ADD COLUMN IF NOT EXISTS auth_session_version INTEGER NOT NULL DEFAULT 0`
+    );
     const existing = await db.query('SELECT id, role FROM users WHERE email=$1', [email]);
 
     if (existing.rows.length) {
@@ -118,7 +123,15 @@ Usage:
         );
         process.exit(1);
       }
-      await db.query('UPDATE users SET role=$1 WHERE id=$2', ['admin', existing.rows[0].id]);
+      await db.query(
+        `UPDATE users
+            SET role='admin',
+                email_verified=true,
+                must_change_password=false,
+                auth_session_version=COALESCE(auth_session_version,0)+1
+          WHERE id=$1`,
+        [existing.rows[0].id]
+      );
       console.log(`✅ Promoted existing user ${email} to admin.`);
     } else {
       let password = args.password;
@@ -135,8 +148,8 @@ Usage:
       // production DATABASE_URL has already proven far more than clicking
       // an email link would.
       await db.query(
-        `INSERT INTO users (email, password_hash, role, email_verified)
-         VALUES ($1, $2, 'admin', true)`,
+        `INSERT INTO users (email, password_hash, role, email_verified, must_change_password)
+         VALUES ($1, $2, 'admin', true, false)`,
         [email, hash]
       );
       console.log(`✅ Created new admin account: ${email}`);

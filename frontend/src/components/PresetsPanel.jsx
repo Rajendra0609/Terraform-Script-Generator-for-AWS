@@ -54,8 +54,16 @@ export const PRESETS = [
     resources: [
       { service_type: 'security_group', label: 'ALB Security Group', config: { name: 'alb-sg', description: 'Allow HTTP/HTTPS from internet' } },
       { service_type: 'security_group', label: 'App Security Group',  config: { name: 'app-sg', description: 'Allow traffic from ALB only' } },
+      { service_type: 'security_group', label: 'DB Security Group',   config: { name: 'db-sg', description: 'Allow database traffic from app tier only' } },
+      { service_type: 'iam_role',       label: 'EC2 Application Role', config: { name: 'app-ec2-role' } },
+      { service_type: 'iam_instance_profile', label: 'EC2 Instance Profile', config: { name: 'app-instance-profile' } },
+      { service_type: 'ssm_parameter',  label: 'Application Config', config: { name: 'app-config', param_name: '/app/prod/config', type: 'SecureString', value: 'configure-me' } },
+      { service_type: 'launch_template', label: 'App Launch Template', config: { name: 'app-launch-template', lt_name: 'app-launch-template', instance_type: 't3.micro', associate_public_ip_address: false } },
       { service_type: 'alb',            label: 'Application LB',      config: { name: 'app-alb', internal: false, load_balancer_type: 'application' } },
-      { service_type: 'ec2',            label: 'App Server',          config: { name: 'app-server', instance_type: 't3.micro' } },
+      { service_type: 'alb_target_group', label: 'App Target Group',   config: { name: 'app-tg', port: '80', protocol: 'HTTP', target_type: 'instance', health_check_path: '/health' } },
+      { service_type: 'acm_certificate', label: 'ACM Certificate',     config: { name: 'app-cert', domain_name: 'example.com', validation_method: 'DNS' } },
+      { service_type: 'alb_listener',   label: 'HTTPS Listener',      config: { name: 'https-listener', port: '443', protocol: 'HTTPS' } },
+      { service_type: 'ec2',            label: 'App Server',          config: { name: 'app-server', instance_type: 't3.micro', associate_public_ip_address: false } },
     ],
   },
   {

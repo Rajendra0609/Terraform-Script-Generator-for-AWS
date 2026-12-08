@@ -130,7 +130,7 @@ export default function Dashboard() {
     { label: 'Projects', value: total, icon: '*', color: '#059669', bg: STAT_BG[0], bd: STAT_BD[0] },
     { label: 'Resources', value: projects.reduce((a, p) => a + (parseInt(p.resource_count) || 0), 0), icon: '📦', color: '#2563EB', bg: STAT_BG[1], bd: STAT_BD[1] },
     { label: 'Regions', value: new Set(projects.map(p => p.aws_region)).size, icon: '🌐', color: '#7C3AED', bg: STAT_BG[2], bd: STAT_BD[2] },
-    { label: 'Team', value: user?.role || 'editor', icon: '👤', color: '#D97706', bg: STAT_BG[3], bd: STAT_BD[3], isText: true },
+    { label: 'Role', value: user?.role || 'user', icon: '👤', color: '#D97706', bg: STAT_BG[3], bd: STAT_BD[3], isText: true },
   ];
 
   /* -- Shared form-input style -- */

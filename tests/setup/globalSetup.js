@@ -12,6 +12,7 @@
 const { execSync, spawn } = require('child_process');
 const path   = require('path');
 const http   = require('http');
+const fs     = require('fs');
 require('dotenv').config({ path: path.join(__dirname, '../../backend/.env') });
 
 // ─── Env overrides for test isolation ─────────────────────────────────────────
@@ -51,6 +52,48 @@ async function waitForPort(port, retries = 20, delay = 500) {
   throw new Error(`Server on port ${port} did not become ready in time`);
 }
 
+async function applyTestMigrations() {
+  const { Client } = require('pg');
+  const client = new Client({ connectionString: TEST_DB_URL });
+  await client.connect();
+
+  const databaseRoot = path.join(__dirname, '../../database');
+  const migrationFiles = [
+    'schema.sql',
+    'seed.sql',
+    'fix_project_versions_owner.sql',
+    'migrate.sql',
+    'migrate_v5_columns.sql',
+    'migrate_v6.sql',
+    'migrate_v7.sql',
+    'migrate_v8_more_services.sql',
+    'migrate_v9_missing_services.sql',
+    '010_fix_template_validation.sql',
+    '011_phases_2_5_governance_collab_notifications.sql',
+    '012_security_hardening_c11_c13.sql',
+    '013_github_connections.sql',
+    '014_aws_session_token.sql',
+    '015_project_github_connections.sql',
+    '016_production_controls.sql',
+  ];
+
+  try {
+    for (const file of migrationFiles) {
+      const sql = fs.readFileSync(path.join(databaseRoot, file), 'utf8');
+      await client.query('BEGIN');
+      try {
+        await client.query(sql);
+        await client.query('COMMIT');
+      } catch (err) {
+        await client.query('ROLLBACK');
+        throw new Error(`Test migration ${file} failed: ${err.message}`);
+      }
+    }
+  } finally {
+    await client.end();
+  }
+}
+
 module.exports = async function globalSetup() {
   const port = process.env.TEST_PORT || 4099;
   process.env.TEST_PORT     = port;
@@ -62,6 +105,9 @@ module.exports = async function globalSetup() {
     console.log('[setup] Using externally started server at', process.env.TEST_BASE_URL);
     return;
   }
+
+  console.log('[setup] Applying database migrations...');
+  await applyTestMigrations();
 
   console.log(`[setup] Starting test server on port ${port}...`);
   serverProcess = spawn('node', [path.join(__dirname, '../../backend/server.js')], {

@@ -237,6 +237,37 @@ const RULES = [
     subjects: (m) => ofType(m, 'aws_instance'),
     violated: (b, m) => attrsOf(m, b).monitoring?.value !== 'true',
   },
+  {
+    id: 'TFGEN_AWS_IMDSV2', severity: 'HIGH',
+    message: 'EC2 instance should enforce IMDSv2',
+    fix: 'Add metadata_options { http_tokens = "required" }.',
+    subjects: (m) => ofType(m, 'aws_instance'),
+    violated: (b, m) => {
+      const metadataBlocks = childBlocks(m, b, 'metadata_options');
+      if (!metadataBlocks.length) return true;
+      return metadataBlocks.some((metadataBlock) => {
+        const attrs = attrsOf(m, metadataBlock);
+        return stringLiteral(attrs.http_tokens?.value) !== 'required';
+      });
+    },
+  },
+  {
+    id: 'TFGEN_AWS_EC2_SUBNET_REQUIRED', severity: 'HIGH',
+    message: 'EC2 instance should explicitly reference a subnet',
+    fix: 'Set subnet_id to a private subnet reference from the selected VPC.',
+    subjects: (m) => ofType(m, 'aws_instance'),
+    violated: (b, m) => {
+      const value = attrsOf(m, b).subnet_id?.value?.trim();
+      return !value || value === '""' || value === "''" || value === 'null';
+    },
+  },
+  {
+    id: 'TFGEN_AWS_EC2_NO_PUBLIC_IP', severity: 'HIGH',
+    message: 'EC2 instance should not receive a public IP',
+    fix: 'Set associate_public_ip_address = false and keep internet-facing traffic behind an ALB.',
+    subjects: (m) => ofType(m, 'aws_instance'),
+    violated: (b, m) => attrsOf(m, b).associate_public_ip_address?.value === 'true',
+  },
 
   // ── KMS (rotation is only supported for symmetric keys) ──────────────────
   {
@@ -291,6 +322,113 @@ const RULES = [
     autofix: { attribute: 'enable_log_file_validation', value: 'true' },
     subjects: (m) => ofType(m, 'aws_cloudtrail'),
     violated: (b, m) => attrsOf(m, b).enable_log_file_validation?.value !== 'true',
+  },
+
+  // ── Storage and cache ───────────────────────────────────────────────────
+  {
+    id: 'TFGEN_AWS_ELASTICACHE_ENCRYPTION', severity: 'HIGH',
+    message: 'ElastiCache should enable encryption at rest and in transit',
+    fix: 'Set at_rest_encryption_enabled = true and transit_encryption_enabled = true.',
+    subjects: (m) => [
+      ...ofType(m, 'aws_elasticache_cluster'),
+      ...ofType(m, 'aws_elasticache_replication_group'),
+    ],
+    violated: (b, m) => {
+      const attrs = attrsOf(m, b);
+      return attrs.at_rest_encryption_enabled?.value !== 'true' ||
+        attrs.transit_encryption_enabled?.value !== 'true';
+    },
+  },
+  {
+    id: 'TFGEN_AWS_EBS_ENCRYPTION', severity: 'HIGH',
+    message: 'EBS volumes should be encrypted',
+    fix: 'Set encrypted = true on aws_ebs_volume resources.',
+    subjects: (m) => ofType(m, 'aws_ebs_volume'),
+    violated: (b, m) => attrsOf(m, b).encrypted?.value !== 'true',
+  },
+  {
+    id: 'TFGEN_AWS_EFS_ENCRYPTION', severity: 'HIGH',
+    message: 'EFS file systems should be encrypted',
+    fix: 'Set encrypted = true.',
+    subjects: (m) => ofType(m, 'aws_efs_file_system'),
+    violated: (b, m) => attrsOf(m, b).encrypted?.value !== 'true',
+  },
+
+  // ── Serverless and containers ───────────────────────────────────────────
+  {
+    id: 'TFGEN_AWS_LAMBDA_DLQ', severity: 'MEDIUM',
+    message: 'Lambda functions should have a dead-letter queue',
+    fix: 'Set dead_letter_config { target_arn = ... }.',
+    subjects: (m) => ofType(m, 'aws_lambda_function'),
+    violated: (b, m) => childBlocks(m, b, 'dead_letter_config').length === 0,
+  },
+  {
+    id: 'TFGEN_AWS_LAMBDA_XRAY', severity: 'MEDIUM',
+    message: 'Lambda functions should enable X-Ray tracing',
+    fix: 'Set tracing_config { mode = "Active" }.',
+    subjects: (m) => ofType(m, 'aws_lambda_function'),
+    violated: (b, m) => childBlocks(m, b, 'tracing_config').length === 0,
+  },
+  {
+    id: 'TFGEN_AWS_ECS_CONTAINER_INSIGHTS', severity: 'MEDIUM',
+    message: 'ECS clusters should enable Container Insights',
+    fix: 'Add setting { name = "containerInsights" value = "enabled" }.',
+    subjects: (m) => ofType(m, 'aws_ecs_cluster'),
+    violated: (b, m) => {
+      const settings = childBlocks(m, b, 'setting');
+      return !settings.some(setting =>
+        attrsOf(m, setting).name?.value === '"containerInsights"' &&
+        attrsOf(m, setting).value?.value === '"enabled"'
+      );
+    },
+  },
+  {
+    id: 'TFGEN_AWS_EKS_PRIVATE_ENDPOINT', severity: 'HIGH',
+    message: 'EKS clusters should restrict public API endpoint access',
+    fix: 'Set endpoint_public_access = false or limit public CIDRs.',
+    subjects: (m) => ofType(m, 'aws_eks_cluster'),
+    violated: (b, m) => {
+      const attrs = attrsOf(m, b);
+      return attrs.endpoint_public_access?.value === 'true';
+    },
+  },
+  {
+    id: 'TFGEN_AWS_EKS_SECRET_ENCRYPTION', severity: 'HIGH',
+    message: 'EKS clusters should encrypt Kubernetes secrets',
+    fix: 'Add encryption_config with secrets and a KMS key ARN.',
+    subjects: (m) => ofType(m, 'aws_eks_cluster'),
+    violated: (b, m) => childBlocks(m, b, 'encryption_config').length === 0,
+  },
+  {
+    id: 'TFGEN_AWS_DYNAMODB_PITR', severity: 'MEDIUM',
+    message: 'DynamoDB tables should enable point-in-time recovery',
+    fix: 'Add point_in_time_recovery { enabled = true }.',
+    subjects: (m) => ofType(m, 'aws_dynamodb_table'),
+    violated: (b, m) => {
+      const blocks = childBlocks(m, b, 'point_in_time_recovery');
+      return !blocks.some(block =>
+        attrsOf(m, block).enabled?.value === 'true'
+      );
+    },
+  },
+  {
+    id: 'TFGEN_AWS_CLOUDFRONT_TLS', severity: 'HIGH',
+    message: 'CloudFront distributions should require TLS 1.2',
+    fix: 'Set minimum_protocol_version = "TLSv1.2_2021".',
+    subjects: (m) => ofType(m, 'aws_cloudfront_distribution'),
+    violated: (b, m) => {
+      const certBlocks = childBlocks(m, b, 'viewer_certificate');
+      return !certBlocks.some(block =>
+        stringLiteral(attrsOf(m, block).minimum_protocol_version?.value) === 'TLSv1.2_2021'
+      );
+    },
+  },
+  {
+    id: 'TFGEN_AWS_S3_PUBLIC_ACCESS', severity: 'HIGH',
+    message: 'S3 buckets should have public access blocks',
+    fix: 'Add aws_s3_bucket_public_access_block for each bucket.',
+    subjects: (m) => ofType(m, 'aws_s3_bucket'),
+    violated: (b, m) => !companionsFor(m, 'aws_s3_bucket_public_access_block', b).length,
   },
 
   // ── EKS ──────────────────────────────────────────────────────────────────

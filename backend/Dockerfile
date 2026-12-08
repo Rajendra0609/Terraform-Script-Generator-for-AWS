@@ -53,7 +53,11 @@ RUN set -eux; \
 # ─── Stage 3: Production image ────────────────────────────────────────────────
 FROM node:20-alpine
 
+ARG APP_VERSION=v0.0.4
+ARG APP_ENV=production
 ENV NODE_ENV=production
+ENV APP_VERSION=$APP_VERSION
+ENV APP_ENV=$APP_ENV
 
 WORKDIR /app
 

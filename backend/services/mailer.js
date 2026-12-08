@@ -9,7 +9,8 @@
  *   SMTP_USER      your sending email address (or SMTP login)
  *   SMTP_PASS      app-password / SMTP password
  *   SMTP_FROM      display name + address, e.g. "TFGen <no-reply@tfgen.io>"
- *   FRONTEND_URL   e.g. http://localhost:3000  (no trailing slash)
+ *   PUBLIC_URL     public frontend origin used in account emails
+ *   FRONTEND_URL   fallback public frontend origin (no trailing slash)
  *
  * Gmail quick-start:
  *   1. Enable 2-Step Verification on your Google account.
@@ -42,6 +43,9 @@ function getTransport() {
     port: parseInt(SMTP_PORT || '587', 10),
     secure: SMTP_SECURE === 'true',   // true → port 465 (SSL), false → STARTTLS
     auth: { user: SMTP_USER, pass: SMTP_PASS },
+    connectionTimeout: 8000,
+    greetingTimeout: 8000,
+    socketTimeout: 10000,
   });
 
   return _transport;
@@ -56,8 +60,8 @@ function renderEmailShell({ heading, introHtml, ctaLabel, ctaLink, footnoteHtml 
     <table cellpadding="0" cellspacing="0" style="margin-bottom:28px;">
       <tr>
         <td style="background:linear-gradient(135deg,#00A87C 0%,#2563EB 100%);border-radius:10px;">
-          <a href="${ctaLink}" style="display:inline-block;padding:14px 32px;font-size:14px;font-weight:700;color:#ffffff;text-decoration:none;">
-            ${ctaLabel || 'View in TFGen'}
+          <a href="${escapeHtml(ctaLink)}" style="display:inline-block;padding:14px 32px;font-size:14px;font-weight:700;color:#ffffff;text-decoration:none;">
+            ${escapeHtml(ctaLabel || 'View in TFGen')}
           </a>
         </td>
       </tr>
@@ -104,7 +108,17 @@ function fromAddress() {
 }
 
 function frontendUrl() {
-  return (process.env.FRONTEND_URL || 'http://localhost:3000').replace(/\/$/, '');
+  return (process.env.PUBLIC_URL || process.env.FRONTEND_URL || 'http://localhost:3000').replace(/\/+$/, '');
+}
+
+function escapeHtml(value) {
+  return String(value ?? '').replace(/[&<>"']/g, (char) => ({
+    '&': '&amp;',
+    '<': '&lt;',
+    '>': '&gt;',
+    '"': '&quot;',
+    "'": '&#39;',
+  })[char]);
 }
 
 // ── Public API ───────────────────────────────────────────────────────────────
@@ -115,8 +129,8 @@ function frontendUrl() {
  * @param {string} rawToken  the plain-text reset token (NOT the hash)
  */
 async function sendPasswordReset(toEmail, rawToken) {
-  const frontendUrl = (process.env.FRONTEND_URL || 'http://localhost:3000').replace(/\/$/, '');
-  const resetLink   = `${frontendUrl}/reset-password?token=${rawToken}`;
+  const publicUrl = frontendUrl();
+  const resetLink   = `${publicUrl}/reset-password?token=${rawToken}`;
   const from        = process.env.SMTP_FROM || `TFGen <${process.env.SMTP_USER}>`;
 
   const transport = getTransport();
@@ -158,14 +172,14 @@ async function sendPasswordReset(toEmail, rawToken) {
                   <h1 style="margin:0 0 8px;font-size:22px;font-weight:800;color:#111827;">Reset your password</h1>
                   <p style="margin:0 0 28px;font-size:14px;color:#6B7280;line-height:1.6;">
                     We received a request to reset the password for your TFGen account
-                    associated with <strong>${toEmail}</strong>.
+                    associated with <strong>${escapeHtml(toEmail)}</strong>.
                     Click the button below to choose a new password.
                   </p>
                   <!-- CTA button -->
                   <table cellpadding="0" cellspacing="0" style="margin-bottom:28px;">
                     <tr>
                       <td style="background:linear-gradient(135deg,#00A87C 0%,#2563EB 100%);border-radius:10px;">
-                        <a href="${resetLink}"
+                        <a href="${escapeHtml(resetLink)}"
                            style="display:inline-block;padding:14px 32px;font-size:14px;font-weight:700;color:#ffffff;text-decoration:none;">
                           Reset Password
                         </a>
@@ -218,7 +232,7 @@ async function sendCheckovCriticalAlert(toEmail, opts) {
   const { projectId, projectName, findings = [], actorEmail } = opts;
   const link = `${frontendUrl()}/builder/${projectId}?tab=security`;
   const listItems = findings.slice(0, 5).map(f =>
-    `<li style="margin-bottom:6px;"><code style="background:#FEF2F2;color:#DC2626;padding:1px 6px;border-radius:4px;font-size:12px;">${f.check_id || f.id || 'finding'}</code> on <strong>${f.resource || f.resource_name || 'resource'}</strong></li>`
+    `<li style="margin-bottom:6px;"><code style="background:#FEF2F2;color:#DC2626;padding:1px 6px;border-radius:4px;font-size:12px;">${escapeHtml(f.check_id || f.id || 'finding')}</code> on <strong>${escapeHtml(f.resource || f.resource_name || 'resource')}</strong></li>`
   ).join('');
   const more = findings.length > 5 ? `<p style="margin:8px 0 0;font-size:12px;color:#9CA3AF;">+ ${findings.length - 5} more finding(s)</p>` : '';
 
@@ -238,7 +252,7 @@ async function sendCheckovCriticalAlert(toEmail, opts) {
     html: renderEmailShell({
       heading: '🚨 Plan blocked — critical security findings',
       introHtml: `Checkov found <strong>${findings.length} CRITICAL</strong> severity finding(s) in
-        <strong>${projectName || 'a project you have access to'}</strong>${actorEmail ? ` (triggered by ${actorEmail})` : ''}.
+        <strong>${escapeHtml(projectName || 'a project you have access to')}</strong>${actorEmail ? ` (triggered by ${escapeHtml(actorEmail)})` : ''}.
         The plan was blocked before it could run.
         <ul style="margin:16px 0 0;padding-left:18px;">${listItems}</ul>
         ${more}`,
@@ -272,7 +286,7 @@ async function sendChangeRequestSubmitted(toEmail, opts) {
     ].join('\n'),
     html: renderEmailShell({
       heading: '📝 New change request for review',
-      introHtml: `<strong>${actorEmail || 'A team member'}</strong> submitted a change request${projectName ? ` for <strong>${projectName}</strong>` : ''}: “${title || 'Untitled change request'}”.`,
+      introHtml: `<strong>${escapeHtml(actorEmail || 'A team member')}</strong> submitted a change request${projectName ? ` for <strong>${escapeHtml(projectName)}</strong>` : ''}: “${escapeHtml(title || 'Untitled change request')}”.`,
       ctaLabel: 'Review change request',
       ctaLink: link,
     }),
@@ -309,7 +323,7 @@ async function sendVerificationEmail(toEmail, rawToken) {
     ].join('\n'),
     html: renderEmailShell({
       heading: 'Confirm your email address',
-      introHtml: `Thanks for signing up for TFGen with <strong>${toEmail}</strong>.
+      introHtml: `Thanks for signing up for TFGen with <strong>${escapeHtml(toEmail)}</strong>.
         Click the button below to confirm your address. This link expires in <strong>24 hours</strong>.`,
       ctaLabel: 'Confirm email',
       ctaLink: link,

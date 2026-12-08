@@ -89,6 +89,22 @@ export function sanitizeHclIdentifier(value, fallback = 'resource') {
 // template gets `null` instead of an attacker-controlled raw HCL fragment.
 const BARE_VALUE_RE = /^(true|false|-?\d+(\.\d+)?|[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_-]*)*)$/;
 
+function isTerraformReference(value) {
+  const text = String(value ?? '').trim();
+  if (!text) return false;
+  const parts = text.includes(',')
+    ? text.split(',').map(part => part.trim()).filter(Boolean)
+    : [text];
+  if (!parts.length) return false;
+  return parts.every(part =>
+    /^aws_[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/.test(part) ||
+    /^module\.[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)+$/.test(part) ||
+    /^var\.[A-Za-z0-9_-]+$/.test(part) ||
+    /^local\.[A-Za-z0-9_-]+$/.test(part) ||
+    /^data\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/.test(part)
+  );
+}
+
 function isInsideQuotedString(line, matchIndex) {
   // Quote-parity up to the match, on this line, in the STATIC template text
   // (not the substituted value) — an odd count means we're currently inside
@@ -120,6 +136,13 @@ function interpolateLine(line, fullConfig) {
     }
 
     const str = String(val).trim();
+    // Allow comma-separated Terraform references/lists in bracket positions,
+    // e.g. vpc_security_group_ids = [aws_security_group.app.id,
+    // aws_security_group.db.id]. Validate each segment independently instead
+    // of returning a whole untrusted string as one raw bare value.
+    if (str.includes(',') && str.split(',').every(part => BARE_VALUE_RE.test(part.trim()))) {
+      return str.split(',').map(part => part.trim()).join(', ');
+    }
     if (!BARE_VALUE_RE.test(str)) {
       // eslint-disable-next-line no-console
       console.warn(`[templateEngine] Rejected unsafe bare value for {{${key}}} — substituting null.`);
@@ -136,6 +159,16 @@ export function generateHCL(templateBody, config, environment = 'dev') {
 
   // Add environment to config
   const fullConfig = { ...config, environment };
+
+  // Terraform references are expressions, not strings. Remove quotes around
+  // placeholders whose configured value is a resource/module/variable reference.
+  body = body.replace(/"{{(\w+)}}"/g, (match, key) => {
+    const val = String(fullConfig[key] ?? '').trim();
+    if (isTerraformReference(val)) {
+      return `{{${key}}}`;
+    }
+    return match;
+  });
 
   // BUG-TF-02 fix: undefined keys now return '' instead of keeping the raw
   // {{placeholder}} token. A literal {{placeholder}} in HCL is invalid syntax
@@ -167,6 +200,63 @@ export function generateHCL(templateBody, config, environment = 'dev') {
       const lcBlock = `\n  lifecycle {\n${lcLines.join('\n')}\n  }`;
       // Insert before the closing brace of the first resource block
       body = body.replace(/^}$/m, lcBlock + '\n}');
+    }
+  }
+
+  // Emit locals as a first-class IR metadata block.
+  if (config._locals && typeof config._locals === 'object') {
+    const entries = Object.entries(config._locals)
+      .filter(([, value]) => value !== undefined && value !== null && String(value).trim() !== '')
+      .map(([key, value]) => {
+        if (typeof value === 'string') {
+          const trimmed = value.trim();
+          if (trimmed.startsWith('var.') || trimmed.startsWith('local.') || trimmed.startsWith('{') ||
+              /^-?\d+(?:\.\d+)?$/.test(trimmed) || trimmed === 'true' || trimmed === 'false') {
+            return `  ${sanitizeHclIdentifier(key)} = ${trimmed}`;
+          }
+          return `  ${sanitizeHclIdentifier(key)} = "${trimmed.replace(/"/g, '\\"')}"`;
+        }
+        if (typeof value === 'object') {
+          return `  ${sanitizeHclIdentifier(key)} = ${JSON.stringify(value)}`;
+        }
+        return `  ${sanitizeHclIdentifier(key)} = ${String(value)}`;
+      });
+    if (entries.length > 0) {
+      body = `locals {\n${entries.join('\n')}\n}\n\n${body}`;
+    }
+  }
+
+  // Emit count/for_each metadata before the first resource block closes.
+  if (config._count !== undefined && config._count !== null && String(config._count).trim() !== '') {
+    const countValue = String(config._count).trim();
+    if (/^\d+$/.test(countValue)) {
+      body = body.replace(/^(resource\s+"[^"]+"\s+"[^"]+"\s*\{)/m, `$1\n  count = ${countValue}`);
+    }
+  } else if (config._for_each !== undefined && config._for_each !== null && String(config._for_each).trim() !== '') {
+    const forEachValue = String(config._for_each).trim();
+    body = body.replace(
+      /^(resource\s+"[^"]+"\s+"[^"]+"\s*\{)/m,
+      `$1\n  for_each = ${forEachValue}`
+    );
+  }
+
+  // Emit dynamic blocks from resource IR metadata.
+  if (Array.isArray(config._dynamicBlocks)) {
+    const dynamicBlocks = config._dynamicBlocks
+      .filter(block => block && block.label)
+      .map(block => {
+        const label = sanitizeHclIdentifier(block.label);
+        const iterator = sanitizeHclIdentifier(block.iterator || 'item');
+        const forEach = String(block.for_each || '').trim();
+        const content = Array.isArray(block.content)
+          ? block.content.map(line => `    ${String(line).trim()}`).join('\n')
+          : String(block.content || '').trim();
+        if (!forEach) return '';
+        return `  dynamic "${label}" {\n    for_each = ${forEach}\n    iterator = ${iterator}\n    content {\n${content}\n    }\n  }`;
+      })
+      .filter(Boolean);
+    if (dynamicBlocks.length > 0) {
+      body = body.replace(/^}$/m, `${dynamicBlocks.join('\n')}\n}`);
     }
   }
 
@@ -204,8 +294,21 @@ export function generateTerraformBlock(backendConfig) {
   if (backendConfig && backendConfig.type) {
     const { type, ...bConfig } = backendConfig;
     block += `\n  backend "${type}" {\n`;
-    for (const [key, value] of Object.entries(bConfig)) {
-      block += `    ${key} = "${value}"\n`;
+    const normalized = type === 's3'
+      ? {
+          ...bConfig,
+          encrypt: true,
+          ...(bConfig.dynamodb_table ? {} : bConfig.dynamodb_table === undefined ? {} : {}),
+        }
+      : bConfig;
+    for (const [key, value] of Object.entries(normalized)) {
+      if (key === 'encrypt') {
+        block += `    ${key} = true\n`;
+      } else if (typeof value === 'boolean' || typeof value === 'number') {
+        block += `    ${key} = ${String(value)}\n`;
+      } else {
+        block += `    ${key} = "${String(value).replace(/"/g, '\\\\"')}"\n`;
+      }
     }
     block += `  }\n`;
   }
@@ -238,8 +341,15 @@ export function generateBackendBlock(backendConfig) {
   if (!backendConfig || !backendConfig.type) return '';
   const { type, ...config } = backendConfig;
   let block = `terraform {\n  backend "${type}" {\n`;
-  for (const [key, value] of Object.entries(config)) {
-    block += `    ${key} = "${value}"\n`;
+  const normalized = type === 's3' ? { ...config, encrypt: true } : config;
+  for (const [key, value] of Object.entries(normalized)) {
+    if (key === 'encrypt') {
+      block += `    ${key} = true\n`;
+    } else if (typeof value === 'boolean' || typeof value === 'number') {
+      block += `    ${key} = ${String(value)}\n`;
+    } else {
+      block += `    ${key} = "${String(value).replace(/"/g, '\\\\"')}"\n`;
+    }
   }
   block += `  }\n}\n`;
   return block;

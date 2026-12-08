@@ -336,6 +336,30 @@ const TOKEN_RE = {
   eachValue: /\beach\.value\b/g,
 };
 
+function evaluateSimpleArithmetic(raw) {
+  const expr = String(raw || '').trim();
+  let match = expr.match(/^(-?\d+(?:\.\d+)?)\s*\+\s*(-?\d+(?:\.\d+)?)$/);
+  if (match) return String((parseFloat(match[1]) + parseFloat(match[2])).toString());
+  match = expr.match(/^(-?\d+(?:\.\d+)?)\s*-\s*(-?\d+(?:\.\d+)?)$/);
+  if (match) return String((parseFloat(match[1]) - parseFloat(match[2])).toString());
+  match = expr.match(/^(-?\d+(?:\.\d+)?)\s*\*\s*(-?\d+(?:\.\d+)?)$/);
+  if (match) return String((parseFloat(match[1]) * parseFloat(match[2])).toString());
+  match = expr.match(/^(-?\d+(?:\.\d+)?)\s*\/\s*(-?\d+(?:\.\d+)?)$/);
+  if (match && parseFloat(match[2]) !== 0) return String((parseFloat(match[1]) / parseFloat(match[2])).toString());
+  match = expr.match(/^(-?\d+(?:\.\d+)?)\s*%\s*(-?\d+(?:\.\d+)?)$/);
+  if (match && parseFloat(match[2]) !== 0) return String((parseFloat(match[1]) % parseFloat(match[2])).toString());
+  return null;
+}
+
+function resolveInterpolations(value) {
+  return String(value).replace(/\$\{\s*([^{}]+)\s*\}/g, (full, expr) => {
+    const evaluated = evaluateSimpleArithmetic(expr);
+    if (evaluated !== null) return evaluated;
+    const literal = expr.trim().match(/^(-?\d+(?:\.\d+)?)$/);
+    return literal ? literal[1] : full;
+  });
+}
+
 function substituteInNode(node, subst) {
   if (!node) return node;
   if (node.type === 'expr') {
@@ -344,6 +368,13 @@ function substituteInNode(node, subst) {
     if (subst.eachKey) raw = raw.replace(TOKEN_RE.eachKey, subst.eachKey.expr);
     if (subst.eachValue) raw = raw.replace(TOKEN_RE.eachValue, subst.eachValue.expr);
     if (raw === node.raw) return node;
+    const arithmetic = evaluateSimpleArithmetic(raw.trim());
+    if (arithmetic !== null) {
+      const numeric = parseFloat(arithmetic);
+      return Number.isInteger(numeric)
+        ? { type: 'number', value: numeric }
+        : { type: 'number', value: numeric };
+    }
     // If substitution reduced the whole expression to a pure literal (very
     // common: `availability_zone = each.value` becomes `"us-east-1a"`),
     // re-classify it so downstream literal checks (asString/asNumber/
@@ -360,6 +391,7 @@ function substituteInNode(node, subst) {
     if (subst.countIndex) value = value.replace(TOKEN_RE.countIndex, subst.countIndex.str);
     if (subst.eachKey) value = value.replace(TOKEN_RE.eachKey, subst.eachKey.str);
     if (subst.eachValue) value = value.replace(TOKEN_RE.eachValue, subst.eachValue.str);
+    value = resolveInterpolations(value);
     // Collapse trivial `${<literal>}` wrappers left behind by the token
     // substitution above (e.g. "public-${count.index}" → "public-${0}" →
     // "public-0", or "web-${each.key}" → "web-${a}" → "web-a") so display
@@ -434,6 +466,16 @@ function resolveRawExpression(raw, variablesByName, localsByName, stack = new Se
 
   expr = expr.replace(/^"(.*)"$/, '$1').trim();
 
+  // Count-index arithmetic in tags/names and AZ expressions must be evaluated
+  // before the architecture mapper classifies subnet names and AZ buckets.
+  const arithmetic = evaluateSimpleArithmetic(expr);
+  if (arithmetic !== null) {
+    const numeric = parseFloat(arithmetic);
+    return Number.isInteger(numeric)
+      ? { type: 'number', value: numeric }
+      : { type: 'number', value: numeric };
+  }
+
   const varMatch = expr.match(/^var\.([A-Za-z0-9_-]+)$/);
   if (varMatch) return resolveVarLiteral(varMatch[1], variablesByName);
 
@@ -460,16 +502,22 @@ function resolveRawExpression(raw, variablesByName, localsByName, stack = new Se
     return resolved;
   }
 
-  const elementMatch = expr.match(/^element\(\s*([\s\S]+?)\s*,\s*(\d+)\s*\)$/);
+  const elementMatch = expr.match(/^element\(\s*([\s\S]+?)\s*,\s*(.+?)\s*\)$/);
   if (elementMatch) {
     const list = resolveRawExpression(elementMatch[1], variablesByName, localsByName, stack);
-    if (list?.type === 'list') return list.items[parseInt(elementMatch[2], 10) % list.items.length] || null;
+    const indexResult = resolveRawExpression(elementMatch[2], variablesByName, localsByName, stack);
+    const index = indexResult?.type === 'number' ? indexResult.value : parseInt(elementMatch[2], 10);
+    if (list?.type === 'list' && Number.isInteger(index)) {
+      return list.items[index % list.items.length] || null;
+    }
   }
 
-  const indexMatch = expr.match(/^([\s\S]+?)\[\s*(\d+)\s*\]$/);
+  const indexMatch = expr.match(/^([\s\S]+?)\[\s*(.+?)\s*\]$/);
   if (indexMatch) {
     const list = resolveRawExpression(indexMatch[1], variablesByName, localsByName, stack);
-    if (list?.type === 'list') return list.items[parseInt(indexMatch[2], 10)] || null;
+    const indexResult = resolveRawExpression(indexMatch[2], variablesByName, localsByName, stack);
+    const index = indexResult?.type === 'number' ? indexResult.value : parseInt(indexMatch[2], 10);
+    if (list?.type === 'list' && Number.isInteger(index)) return list.items[index] || null;
   }
 
   if (expr.startsWith('[')) {
@@ -650,6 +698,7 @@ function parseHclSources(sources) {
   const dataSources = [];
   const variables = [];
   const locals = [];
+  const terraformBlocks = [];
   const parseWarnings = [];
 
   for (const src of sources) {
@@ -720,8 +769,14 @@ function parseHclSources(sources) {
         } catch (e) {
           parseWarnings.push(`Could not parse locals block: ${e.message}`);
         }
+      } else if (blockType === 'terraform') {
+        try {
+          terraformBlocks.push(parseBody(body));
+        } catch (e) {
+          parseWarnings.push(`Could not parse terraform block: ${e.message}`);
+        }
       }
-      // output / terraform blocks: intentionally not needed for architecture inference.
+      // output blocks: intentionally not needed for architecture inference.
     }
   }
 
@@ -743,6 +798,12 @@ function parseHclSources(sources) {
     dataSources,
     variables: variablesByName,
     locals: localsByName,
+    terraformBlocks,
+    backends: terraformBlocks.flatMap(block => {
+      const backend = block.backend;
+      if (!backend) return [];
+      return Array.isArray(backend) ? backend : [backend];
+    }),
     parseWarnings,
   };
 }

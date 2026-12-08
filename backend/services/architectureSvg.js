@@ -42,6 +42,8 @@ const CATEGORY_COLOR = {
   security:    '#DD344C',
   edge:        '#8C4FFF',
   integration: '#E7157B',
+  analytics:   '#00A1C9',
+  ml:          '#C925D1',
   client:      '#545B64',
 };
 
@@ -64,6 +66,17 @@ function esc(s) {
 // Each returns inner SVG markup for a 32x32 glyph centered at origin
 // (drawn 0..32, caller translates). White stroke on the category-colored tile.
 const ICONS = {
+  target_group: () => `<circle cx="16" cy="16" r="10" fill="none" stroke-width="1.6"/><path d="M9 16 H23 M16 9 V23" stroke-width="1.2"/>`,
+  listener: () => `<rect x="6" y="7" width="20" height="18" rx="2" fill="none" stroke-width="1.6"/><path d="M11 12 H21 M11 16 H21 M11 20 H17" stroke-width="1.2"/>`,
+  listener_rule: () => `<rect x="5" y="7" width="22" height="18" rx="2" fill="none" stroke-width="1.6"/><path d="M9 12 H23 M9 16 H23 M9 20 H16" stroke-width="1.2"/>`,
+  launch_template: () => `<rect x="6" y="7" width="20" height="18" rx="2" fill="none" stroke-width="1.6"/><path d="M10 12 H22 M10 16 H22 M10 20 H18" stroke-width="1.2"/>`,
+  security_group: () => `<path d="M16 5 L26 9 V16 C26 22 21.5 26.5 16 28 C10.5 26.5 6 22 6 16 V9 Z" fill="none" stroke-width="1.6"/><path d="M12 16 L15 19 L21 12" fill="none" stroke-width="1.8"/>`,
+  iam_role: () => `<circle cx="16" cy="11" r="5" fill="none" stroke-width="1.6"/><path d="M8 27 C8 20 11 17 16 17 C21 17 24 20 24 27" fill="none" stroke-width="1.6"/>`,
+  iam_profile: () => `<rect x="7" y="7" width="18" height="18" rx="3" fill="none" stroke-width="1.6"/><circle cx="16" cy="13" r="3" fill="none" stroke-width="1.2"/><path d="M11 21 C11 17 13 16 16 16 C19 16 21 17 21 21" fill="none" stroke-width="1.2"/>`,
+  iam_policy: () => `<rect x="8" y="5" width="16" height="22" rx="2" fill="none" stroke-width="1.6"/><path d="M11 11 H21 M11 15 H21 M11 19 H18" stroke-width="1.2"/>`,
+  ssm_parameter: () => `<rect x="7" y="7" width="18" height="18" rx="3" fill="none" stroke-width="1.6"/><path d="M11 12 H21 M11 16 H21 M11 20 H18" stroke-width="1.2"/>`,
+  db_subnet_group: () => `<ellipse cx="16" cy="9" rx="10" ry="4" fill="none" stroke-width="1.6"/><path d="M6 9 V23 C6 25.2 10.5 27 16 27 C21.5 27 26 25.2 26 23 V9" fill="none" stroke-width="1.6"/><path d="M10 13 H22 M10 17 H22" stroke-width="1"/>`,
+  acm: () => `<rect x="6" y="9" width="20" height="14" rx="2" fill="none" stroke-width="1.6"/><path d="M10 16 L14 20 L22 12" fill="none" stroke-width="1.6"/>`,
   ec2:        () => `<rect x="6" y="9" width="20" height="14" rx="1.5"/><rect x="9" y="12" width="14" height="8" rx="0.5" fill="none" stroke-width="1.4"/><line x1="2" y1="12" x2="6" y2="12"/><line x1="2" y1="16" x2="6" y2="16"/><line x1="2" y1="20" x2="6" y2="20"/><line x1="26" y1="12" x2="30" y2="12"/><line x1="26" y1="16" x2="30" y2="16"/><line x1="26" y1="20" x2="30" y2="20"/>`,
   alb:        () => `<circle cx="16" cy="16" r="10" fill="none" stroke-width="1.6"/><path d="M9 16 L23 16 M16 9 L16 23 M11 11 L21 21 M21 11 L11 21" stroke-width="1.2"/>`,
   nat:        () => `<rect x="6" y="7" width="20" height="18" rx="2" fill="none" stroke-width="1.6"/><path d="M11 16 L21 16 M17 12 L21 16 L17 20" fill="none" stroke-width="1.6"/>`,

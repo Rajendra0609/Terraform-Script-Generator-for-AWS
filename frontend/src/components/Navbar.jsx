@@ -6,10 +6,12 @@ import AwsCredentialsModal from './AwsCredentialsModal';
 import GlobalSearch from './GlobalSearch';
 import NotificationCenter from './NotificationCenter';
 import { getLastProjectId } from '../utils/lastProjectStorage';
-import { APP_VERSION } from '../version';
+import { APP_VERSION } from '../runtimeConfig';
+import { useTheme } from '../contexts/ThemeContext';
 
 export default function Navbar() {
   const { user, logout } = useAuth();
+  const { isDark, toggle } = useTheme();
   const nav = useNavigate();
   const loc = useLocation();
   const [menuOpen, setMenuOpen] = useState(false);
@@ -176,6 +178,7 @@ export default function Navbar() {
   if (isMobile) {
     const navItems = user ? [
       { icon: '🏠', label: 'Dashboard', to: '/dashboard' },
+      { icon: '👤', label: 'Profile', to: '/profile' },
       { icon: '🧪', label: 'Studio', to: '/studio' },
       { icon: '🕘', label: 'History', to: historyHref },
       { icon: '👥', label: 'Team', to: '/team', badge: pendingInvites > 0 ? pendingInvites : null },
@@ -194,6 +197,16 @@ export default function Navbar() {
         </Link>
 
         <div style={{ flex: 1 }} />
+
+        {user && (
+          <button
+            onClick={toggle}
+            title={isDark ? 'Switch to light theme' : 'Switch to dark theme'}
+            style={{ ...s.iconBtn, border: '1px solid #E5E7EB' }}
+          >
+            {isDark ? '☀️' : '🌙'}
+          </button>
+        )}
 
         {user && (
           <NotificationCenter onNavigate={(href) => nav(href)} />
@@ -317,6 +330,15 @@ export default function Navbar() {
 
       <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
         {user && (
+          <button
+            onClick={toggle}
+            title={isDark ? 'Switch to light theme' : 'Switch to dark theme'}
+            style={{ ...s.iconBtn, border: '1px solid #E5E7EB' }}
+          >
+            {isDark ? '☀️' : '🌙'}
+          </button>
+        )}
+        {user && (
           <NotificationCenter onNavigate={(href) => nav(href)} />
         )}
         {user && (
@@ -372,7 +394,7 @@ export default function Navbar() {
                     <div style={{ fontSize: 10, color: '#6B7280', textTransform: 'uppercase', letterSpacing: '0.06em', fontWeight: 600 }}>{user.role || 'editor'}</div>
                   </div>
 
-                  {[{ icon: '🏠', label: 'Dashboard', to: '/dashboard' }, { icon: '🕘', label: 'History', to: historyHref }].map(item => (
+                  {[{ icon: '🏠', label: 'Dashboard', to: '/dashboard' }, { icon: '👤', label: 'Profile', to: '/profile' }, { icon: '🕘', label: 'History', to: historyHref }].map(item => (
                     <Link key={item.to} to={item.to} style={s.dropItem} onClick={() => setMenuOpen(false)}
                       onMouseEnter={e => { e.currentTarget.style.background = '#F3F4F6'; e.currentTarget.style.color = '#111827'; }}
                       onMouseLeave={e => { e.currentTarget.style.background = 'none'; e.currentTarget.style.color = '#4B5563'; }}>

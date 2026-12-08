@@ -41,6 +41,8 @@ const COMMON_PASSWORDS = new Set([
   'password', 'password1', 'password123', '12345678', '123456789',
   'qwertyui', 'qwerty123', 'letmein1', 'iloveyou', 'admin1234',
   'welcome1', 'changeme', 'abc12345', '11111111', '00000000',
+  'terraform', 'terraform1', 'awsadmin', 'awsadmin123', 'tfgen123',
+  'rootroot', 'root1234', 'passw0rd', 'p@ssword', 'qwerty12',
 ]);
 
 /**
@@ -117,7 +119,13 @@ async function validatePassword(password) {
   // explicit Jest/test NODE_ENV used by globalSetup.js.
   if (process.env.NODE_ENV === 'test') return null;
 
-  const { breached } = await checkPasswordBreached(password);
+  const { breached, checked } = await checkPasswordBreached(password);
+  const failClosed =
+    process.env.NODE_ENV === 'production' &&
+    process.env.PASSWORD_BREACH_FAIL_CLOSED !== 'false';
+  if (!checked && failClosed) {
+    return 'Password breach screening is temporarily unavailable. Please try again later.';
+  }
   if (breached) {
     return 'This password has appeared in a known data breach. Please choose a different password.';
   }

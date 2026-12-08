@@ -28,22 +28,12 @@ const VALID_SEVERITIES = ['CRITICAL', 'HIGH', 'MEDIUM', 'LOW'];
 // ─── Ensure policy_rules table exists ────────────────────────────────────────
 // (Also ensured by Phase 2-5 migration; this is a belt-and-braces fallback)
 async function ensurePolicyTable() {
-  await db.query(`
-    CREATE TABLE IF NOT EXISTS policy_rules (
-      id          UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-      name        VARCHAR(255) NOT NULL,
-      description TEXT,
-      rego_source TEXT NOT NULL,
-      severity    VARCHAR(20) DEFAULT 'HIGH',
-      enabled     BOOLEAN DEFAULT true,
-      blocks_plan BOOLEAN DEFAULT false,
-      created_by  UUID REFERENCES users(id) ON DELETE SET NULL,
-      created_at  TIMESTAMP DEFAULT NOW(),
-      updated_at  TIMESTAMP DEFAULT NOW()
-    )
-  `).catch(() => {});
+  const { rows } = await db.query("SELECT to_regclass('policy_rules') AS reg");
+  if (!rows[0]?.reg) {
+    throw new Error('Policy schema is missing. Run database migrations.');
+  }
 }
-ensurePolicyTable();
+ensurePolicyTable().catch(() => {});
 
 // ─── All policy routes require authentication ─────────────────────────────────
 router.use(authMiddleware);
@@ -91,6 +81,15 @@ router.post('/', requireRole('admin'), audit('policy.create'), async (req, res) 
   if (!name || !rego_source) {
     return res.status(400).json({ error: 'name and rego_source are required' });
   }
+  if (typeof name !== 'string' || typeof rego_source !== 'string') {
+    return res.status(400).json({ error: 'name and rego_source must be strings' });
+  }
+  if (name.trim().length > 255 || rego_source.length > 1_000_000) {
+    return res.status(400).json({ error: 'Policy name or Rego source is too large' });
+  }
+  if (typeof enabled !== 'boolean' || typeof blocks_plan !== 'boolean') {
+    return res.status(400).json({ error: 'enabled and blocks_plan must be booleans' });
+  }
   if (!VALID_SEVERITIES.includes(severity)) {
     return res.status(400).json({ error: `severity must be one of: ${VALID_SEVERITIES.join(', ')}` });
   }
@@ -119,16 +118,37 @@ router.put('/:id', requireRole('admin'), audit('policy.update'), async (req, res
   const vals   = [];
   const set = (col, val) => { vals.push(val); fields.push(`${col} = $${vals.length}`); };
 
-  if (name        !== undefined) set('name',        name.trim());
-  if (description !== undefined) set('description', description);
-  if (rego_source !== undefined) set('rego_source', rego_source);
+  if (name !== undefined) {
+    if (typeof name !== 'string' || !name.trim() || name.trim().length > 255) {
+      return res.status(400).json({ error: 'name must be a non-empty string at most 255 characters' });
+    }
+    set('name', name.trim());
+  }
+  if (description !== undefined) {
+    if (typeof description !== 'string' || description.length > 10_000) {
+      return res.status(400).json({ error: 'description must be text at most 10,000 characters' });
+    }
+    set('description', description);
+  }
+  if (rego_source !== undefined) {
+    if (typeof rego_source !== 'string' || rego_source.length > 1_000_000) {
+      return res.status(400).json({ error: 'rego_source must be text at most 1 MB' });
+    }
+    set('rego_source', rego_source);
+  }
   if (severity    !== undefined) {
     if (!VALID_SEVERITIES.includes(severity))
       return res.status(400).json({ error: `Invalid severity: ${severity}` });
     set('severity', severity);
   }
-  if (enabled     !== undefined) set('enabled',     !!enabled);
-  if (blocks_plan !== undefined) set('blocks_plan', !!blocks_plan);
+  if (enabled !== undefined) {
+    if (typeof enabled !== 'boolean') return res.status(400).json({ error: 'enabled must be a boolean' });
+    set('enabled', enabled);
+  }
+  if (blocks_plan !== undefined) {
+    if (typeof blocks_plan !== 'boolean') return res.status(400).json({ error: 'blocks_plan must be a boolean' });
+    set('blocks_plan', blocks_plan);
+  }
 
   if (!fields.length) return res.status(400).json({ error: 'No fields to update' });
 

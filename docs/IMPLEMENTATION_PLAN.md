@@ -12,7 +12,7 @@ This document maps each requirement from the enhancement brief to what was built
 |---|---|---|---|---|
 | 1 | Advanced, production-ready application features | Partial | Static security rules rewritten; module analyzer; code review with safe autofix; GitHub integration API; opt-in apply approval gate | Most new capabilities have no UI yet |
 | 2 | Prometheus, Grafana, ELK, distributed tracing | Partial | Golden-signals dashboard (14 panels); six alert rules (promtool-valid); ELK compose stack and Logstash pipeline; OTLP tracing (existing) | ELK never run here (no Docker); Tempo documented but not wired |
-| 3 | GitHub integration and automated code review | Partial | Encrypted token store; repo and PR listing; PR review (dry run by default, inline comments on diff lines); open a PR from a project | No UI; live PR creation and review posting not exercised against a real repository |
+| 3 | GitHub integration and automated code review | Partial | Encrypted per-user/project token store; repo and PR listing; project-scoped PR reviews; saved-HCL verification; manifest push; project-level UI controls | Live PR creation and review posting still need real credentials and an isolated repository |
 | 4 | Terraform module management | Partial | Inventory (inputs, outputs, resources, module calls, providers); dependency graph; Markdown docs and Mermaid output; existing registry browser | Creating, importing, versioning and scaffolding modules not built |
 | 5 | Advanced Terraform analysis | Partial | Undeclared references; dependency cycles; unused inputs and locals; secrets in defaults; output leaks; unpinned providers and module sources; 5 auto-fix rules | Visual module explorer; cross-module resolution |
 | 6 | Flow diagram improvements | Done | Four diagrams regenerated from the code (architecture, Terraform job flow, GitHub flow, observability); labels verified against the source | Interactive in-app explorer not built (SVG tooltips only) |
@@ -58,7 +58,7 @@ These follow from the findings above. They are ordered by how much they reduce r
 2. **Make the Docker sandbox the default runner in containers.** Today `auto` prefers a host Terraform binary, and the backend image ships one, so plan and apply run inside the backend container.
 3. **Mount `NotificationCenter` and `GlobalSearch`.** Both components exist but nothing renders them. The Navbar imports were removed to satisfy lint; the components still need a home.
 4. **Build the module and GitHub panels in the Builder.** The API is ready: analyze, review, autofix, PR review, and open-PR-from-project.
-5. **Exercise the GitHub write path against a sandbox repository.** Create a branch, commit, open a PR and post a review, then add an integration test that records the flow.
+5. **Exercise the GitHub write path against a sandbox repository.** Live integration coverage is now wired through `LIVE_GITHUB_*` secrets and skips safely when those secrets are absent.
 6. **Add IAM wildcard and privilege-escalation rules.** The static rules do not yet check `Action = "*"` or `Resource = "*"` in IAM documents. The repository's own OIDC module passes the review because those patterns are not checked.
 7. **Add a deployment workflow.** The CI workflow validates; it does not deploy. A tagged release could build and push the backend and frontend images.
 8. **Add Tempo as a wired option** alongside Jaeger, if your team standardises on Grafana.

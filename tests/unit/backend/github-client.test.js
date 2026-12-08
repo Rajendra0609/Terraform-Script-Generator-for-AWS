@@ -33,6 +33,15 @@ describe('input validation', () => {
     expect(() => gh.validateOwnerRepo('acme', 'a/b')).toThrow(/repository/);
   });
 
+  test('repository URLs are parsed without using the URL as an API host', () => {
+    expect(gh.parseRepositoryUrl('https://github.com/acme/infra')).toEqual({ owner: 'acme', repo: 'infra' });
+    expect(gh.parseRepositoryUrl('https://www.github.com/acme/infra')).toEqual({ owner: 'acme', repo: 'infra' });
+    expect(gh.parseRepositoryUrl('https://github.com/acme/infra.git')).toEqual({ owner: 'acme', repo: 'infra' });
+    expect(gh.parseRepositoryUrl('acme/infra')).toEqual({ owner: 'acme', repo: 'infra' });
+    expect(() => gh.parseRepositoryUrl('https://example.com/acme/infra')).toThrow(/host/);
+    expect(() => gh.parseRepositoryUrl('https://github.com/acme')).toThrow(/owner\/repository/);
+  });
+
   test('branch names reject traversal, lock files and trailing separators', () => {
     expect(gh.validateBranch('feature/tf-review_1.2')).toBe('feature/tf-review_1.2');
     for (const bad of ['../x', 'a..b', 'x/', 'main.lock', '-rf', '.hidden', 'a//b', 'a b']) {
@@ -44,6 +53,14 @@ describe('input validation', () => {
     expect(gh.validateTerraformPath('envs/prod/main.tf')).toBe('envs/prod/main.tf');
     for (const bad of ['/etc/x.tf', '../x.tf', 'main.txt', 'a//b.tf', 'x y.tf']) {
       expect(() => gh.validateTerraformPath(bad)).toThrow();
+    }
+  });
+
+  test('manifest paths allow only safe project and documentation files', () => {
+    expect(() => gh.validateManifestFilePath('terraform/variables.tf')).not.toThrow();
+    expect(() => gh.validateManifestFilePath('README.md')).not.toThrow();
+    for (const bad of ['../main.tf', '/main.tf', 'terraform\\main.tf', 'main.exe', 'a//main.tf']) {
+      expect(() => gh.validateManifestFilePath(bad)).toThrow();
     }
   });
 
@@ -80,6 +97,42 @@ describe('request construction', () => {
     expect(fetchMock.mock.calls[0][1].method).toBe('PUT');
   });
 
+  test('putManifestFiles writes every file and uses existing file shas', async () => {
+    fetchMock
+      .mockResolvedValueOnce(res(404, { message: 'Not Found' }))
+      .mockResolvedValueOnce(res(200, { commit: { sha: 'main-c1', html_url: 'main-u' } }))
+      .mockResolvedValueOnce(res(404, { message: 'Not Found' }))
+      .mockResolvedValueOnce(res(200, { commit: { sha: 'vars-c1', html_url: 'vars-u' } }));
+
+    const result = await gh.putManifestFiles(TOKEN, 'acme', 'infra', {
+      branch: 'feat',
+      files: [
+        { path: 'main.tf', content: 'resource "aws_s3_bucket" "x" {}' },
+        { path: 'variables.tf', content: 'variable "environment" { type = string }' },
+      ],
+      message: 'Update Terraform project',
+    });
+
+    expect(result.files).toEqual(['main.tf', 'variables.tf']);
+    expect(result.commitSha).toBe('vars-c1');
+  });
+
+  test('deleteBranch targets the exact branch ref', async () => {
+    fetchMock.mockResolvedValueOnce(res(204, ''));
+    await gh.deleteBranch(TOKEN, 'acme', 'infra', 'tfgen/update');
+    expect(fetchMock.mock.calls[0][0]).toMatch(/\/git\/refs\/heads\/tfgen\/update$/);
+    expect(fetchMock.mock.calls[0][1].method).toBe('DELETE');
+  });
+
+  test('findPullRequestByHead returns only an open PR for the matching branch', async () => {
+    fetchMock.mockResolvedValueOnce(res(200, [
+      { number: 3, title: 'Other', state: 'open', html_url: 'other', head: { ref: 'other' } },
+      { number: 4, title: 'Exact', state: 'open', html_url: 'exact', head: { ref: 'tfgen/update' } },
+    ]));
+    const result = await gh.findPullRequestByHead(TOKEN, 'acme', 'infra', 'tfgen/update', 'open');
+    expect(result).toEqual(expect.objectContaining({ number: 4, head: 'tfgen/update' }));
+  });
+
   test('createPullRequestReview pins commit_id and forwards inline comments', async () => {
     fetchMock.mockResolvedValueOnce(res(200, { id: 9, state: 'COMMENTED', html_url: 'h' }));
     const comments = [{ path: 'main.tf', line: 2, side: 'RIGHT', body: 'b' }];
@@ -91,6 +144,21 @@ describe('request construction', () => {
 });
 
 describe('error mapping', () => {
+  test('mutating GitHub writes retry transient upstream failures', async () => {
+    fetchMock
+      .mockResolvedValueOnce(res(503, { message: 'Unavailable' }))
+      .mockResolvedValueOnce(res(200, { commit: { sha: 'c2', html_url: 'u' } }));
+
+    const result = await gh.putFile(TOKEN, 'acme', 'infra', {
+      path: 'main.tf',
+      branch: 'feat',
+      content: 'resource "x" "y" {}',
+    });
+
+    expect(result.commitSha).toBe('c2');
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
   test('a missing branch is null, not an exception', async () => {
     fetchMock.mockResolvedValueOnce(res(404, { message: 'Not Found' }));
     await expect(gh.getBranchSha(TOKEN, 'acme', 'infra', 'nope')).resolves.toBeNull();

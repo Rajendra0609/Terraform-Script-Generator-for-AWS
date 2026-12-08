@@ -84,6 +84,42 @@ const websocketConnections = new client.Gauge({
   registers: [register],
 });
 
+const githubRequestDuration = new client.Histogram({
+  name: 'github_request_duration_seconds',
+  help: 'Latency of TFGen GitHub API and integration requests',
+  labelNames: ['operation', 'status'],
+  buckets: [0.005, 0.025, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30],
+  registers: [register],
+});
+
+const githubRequestsTotal = new client.Counter({
+  name: 'github_requests_total',
+  help: 'Total TFGen GitHub integration requests',
+  labelNames: ['operation', 'status'],
+  registers: [register],
+});
+
+const githubWritesTotal = new client.Counter({
+  name: 'github_writes_total',
+  help: 'GitHub branch, file, and pull-request write outcomes',
+  labelNames: ['operation', 'status'],
+  registers: [register],
+});
+
+const githubOrphanedWritesTotal = new client.Counter({
+  name: 'github_orphaned_writes_total',
+  help: 'GitHub writes that may have left a branch or commit after a failure',
+  labelNames: ['operation'],
+  registers: [register],
+});
+
+const githubRateLimitTotal = new client.Counter({
+  name: 'github_rate_limit_total',
+  help: 'GitHub rate-limit responses received by TFGen',
+  labelNames: ['operation'],
+  registers: [register],
+});
+
 /**
  * Express middleware: times every request and records it against the
  * ROUTE PATTERN (e.g. "/api/projects/:id"), not the raw URL — using the
@@ -152,4 +188,9 @@ module.exports = {
   terraformJobsTotal,
   jobQueueDepth,
   websocketConnections,
+  githubRequestDuration,
+  githubRequestsTotal,
+  githubWritesTotal,
+  githubOrphanedWritesTotal,
+  githubRateLimitTotal,
 };

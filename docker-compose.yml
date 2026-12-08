@@ -19,7 +19,7 @@ services:
   # .env, mirroring the same fail-fast principle applied to ENCRYPT_KEY /
   # JWT_SECRET in the backend code. See .env.example.
   postgres:
-    image: daggu1997/tfgen_postgres:v0.0.1
+    image: daggu1997/tfgen_postgres:${TFGEN_VERSION:-v0.0.4}
     environment:
       POSTGRES_USER:     ${POSTGRES_USER:-tfgen}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set in .env — see .env.example. Do not use a weak/default value.}
@@ -35,6 +35,21 @@ services:
       retries: 10
       start_period: 120s
     restart: unless-stopped
+
+  # Database migrations are a deployment job, not application startup work.
+  # The backend waits until this job succeeds before accepting traffic.
+  migrate:
+    build:
+      context: .
+      dockerfile: Dockerfile.migrations
+    env_file:
+      - .env
+    environment:
+      DATABASE_URL: postgresql://${POSTGRES_USER:-tfgen}:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set in .env}@postgres:5432/${POSTGRES_DB:-terraform_generator}
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: "no"
 
   # ── Redis ────────────────────────────────────────────────────────────────────
   # SECURITY FIX (critical — C-06): this service used to publish 6379 to the
@@ -148,7 +163,7 @@ services:
   # or a `docker-compose.override.yml` that re-adds the port mapping for your
   # own machine only — don't re-add it here.
   backend:
-    image: daggu1997/tfgen_backend:v0.0.1
+    image: daggu1997/tfgen_backend:${TFGEN_VERSION:-v0.0.4}
     # No `ports:` — reachable only via nginx (frontend service) or other
     # containers on this Compose network, by service name.
     env_file:
@@ -165,6 +180,8 @@ services:
       - .env
     environment:
       NODE_ENV:     production
+      APP_ENV:      ${APP_ENV:-production}
+      APP_VERSION:  ${APP_VERSION:-v0.0.4}
       PORT:         4000
       HOST:         0.0.0.0
       CORS_ORIGIN:  ${CORS_ORIGIN}
@@ -179,6 +196,7 @@ services:
       SMTP_PORT:    ${SMTP_PORT:-587}
       SMTP_FROM:    ${SMTP_FROM}
       FRONTEND_URL: ${FRONTEND_URL}
+      PUBLIC_URL:   ${PUBLIC_URL:-${FRONTEND_URL:-http://localhost:3000}}
       # BUG-OAUTH-01 FIX ("sign-in redirect is blocked"): OAUTH_REDIRECT_BASE
       # is the origin the user's BROWSER lands back on after Google/GitHub
       # redirect — that's nginx's published origin in this topology, NOT
@@ -197,7 +215,9 @@ services:
       GOOGLE_CLIENT_SECRET: ${GOOGLE_CLIENT_SECRET}
       GITHUB_CLIENT_ID:     ${GITHUB_CLIENT_ID}
       GITHUB_CLIENT_SECRET: ${GITHUB_CLIENT_SECRET}
-      ADMIN_BOOTSTRAP_TOKEN: ${ADMIN_BOOTSTRAP_TOKEN}
+      GITHUB_API_URL:       ${GITHUB_API_URL:-https://api.github.com}
+      GITHUB_WEB_URL:       ${GITHUB_WEB_URL:-https://github.com}
+      GITHUB_TIMEOUT_MS:    ${GITHUB_TIMEOUT_MS:-15000}
       ANTHROPIC_API_KEY:    ${ANTHROPIC_API_KEY}
       # OBSERVABILITY: structured logs and the internal-only Prometheus
       # /metrics port (see backend/observability/metrics.js for why this is
@@ -215,6 +235,8 @@ services:
       # docker-socket-proxy service above for what's allowed/denied.
       DOCKER_HOST:  tcp://docker-socket-proxy:2375
     depends_on:
+      migrate:
+        condition: service_completed_successfully
       postgres:
         condition: service_healthy
       redis:
@@ -232,7 +254,11 @@ services:
       - tfgen_scratch:/tfgen-scratch
     restart: on-failure:5
   frontend:
-    image: daggu1997/tfgen_frontend:v0.0.1
+    image: daggu1997/tfgen_frontend:${TFGEN_VERSION:-v0.0.4}
+    environment:
+      APP_ENV:     ${APP_ENV:-production}
+      APP_VERSION: ${APP_VERSION:-v0.0.4}
+      PUBLIC_URL:   ${PUBLIC_URL:-${FRONTEND_URL:-http://localhost:3000}}
     ports:
       - "${FRONTEND_PORT:-3000}:8080"
     restart: unless-stopped

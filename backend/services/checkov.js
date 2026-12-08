@@ -15,7 +15,26 @@ const { randomUUID: uuidv4 } = require('crypto'); // built-in; replaces ESM-only
 const { isDockerAvailable } = require('../utils/dockerAvailable');
 const { SCRATCH_MOUNT, SCRATCH_VOLUME_ARGS_RO, ensureScratchDir } = require('../utils/dockerScratch');
 
-const CHECKOV_IMAGE = process.env.CHECKOV_IMAGE || 'bridgecrew/checkov:latest';
+const CHECKOV_IMAGE = process.env.CHECKOV_IMAGE || 'bridgecrew/checkov:3.2.255';
+
+function staticFallbackAllowed() {
+  if (process.env.CHECKOV_ALLOW_STATIC_FALLBACK === 'true') return true;
+  if (process.env.CHECKOV_ALLOW_STATIC_FALLBACK === 'false') return false;
+  return process.env.NODE_ENV !== 'production';
+}
+
+function scanUnavailable(reason) {
+  return {
+    engine: 'none',
+    scan_failed: true,
+    offline: true,
+    passed: 0,
+    failed: 0,
+    total: 0,
+    findings: [],
+    message: reason,
+  };
+}
 // SECURITY FIX (critical — see utils/dockerScratch.js): this used to live
 // under os.tmpdir(), which only exists inside THIS container. Bind-mounting
 // that path into a sibling `docker run` container silently produced an
@@ -42,10 +61,22 @@ function runStaticCheckov(hcl) {
 
 // ─── Docker Checkov runner ─────────────────────────────────────────────────────
 async function runCheckov(hcl) {
+  if (!CHECKOV_IMAGE || CHECKOV_IMAGE.endsWith(':latest')) {
+    const reason = 'Checkov image must be pinned to an immutable or explicitly versioned image.';
+    console.error(`[checkov] ${reason}`);
+    if (staticFallbackAllowed()) {
+      return { ...runStaticCheckov(hcl), offline: true, static_fallback: true, scan_failed: false };
+    }
+    return scanUnavailable(reason);
+  }
+
   const useDocker = await isDockerAvailable();
 
   if (!useDocker) {
-    return { ...runStaticCheckov(hcl), offline: true };
+    if (staticFallbackAllowed()) {
+      return { ...runStaticCheckov(hcl), offline: true, static_fallback: true, scan_failed: false };
+    }
+    return scanUnavailable('Checkov/Docker is unavailable and static fallback is disabled.');
   }
 
   const sessionId = uuidv4();
@@ -86,9 +117,14 @@ async function runCheckov(hcl) {
         }));
         resolve({ engine: 'checkov', passed, failed, total: passed + failed, findings });
       } catch (_) {
-        // Checkov returned non-JSON (e.g., version not found) — fall back to static
-        console.warn('[checkov] Could not parse Checkov JSON output, falling back to static rules');
-        resolve({ ...runStaticCheckov(hcl), offline: true });
+        // Checkov returned non-JSON (e.g., image/CLI failure). Static fallback
+        // is allowed only by an explicit local-development setting.
+        console.warn('[checkov] Could not parse Checkov JSON output');
+        if (staticFallbackAllowed()) {
+          resolve({ ...runStaticCheckov(hcl), offline: true, static_fallback: true, scan_failed: false });
+        } else {
+          resolve(scanUnavailable('Checkov returned invalid or incomplete scan output.'));
+        }
       }
     });
   });

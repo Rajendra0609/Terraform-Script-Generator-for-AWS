@@ -135,6 +135,9 @@ const RESOURCE_MAP = {
   aws_lb:                             { category: 'networking', kind: 'alb',        label: 'Load Balancer' },
   aws_alb:                            { category: 'networking', kind: 'alb',        label: 'ALB' },
   aws_elb:                            { category: 'networking', kind: 'alb',        label: 'ELB' },
+  aws_lb_target_group:                { category: 'networking', kind: 'target_group', label: 'Target Group' },
+  aws_lb_listener:                    { category: 'networking', kind: 'listener',  label: 'Load Balancer Listener' },
+  aws_lb_listener_rule:               { category: 'networking', kind: 'listener_rule', label: 'Listener Rule' },
 
   aws_nat_gateway:                    { category: 'networking', kind: 'nat',        label: 'NAT Gateway' },
   aws_internet_gateway:               { category: 'networking', kind: 'igw',        label: 'Internet Gateway' },
@@ -142,6 +145,8 @@ const RESOURCE_MAP = {
   aws_vpc_peering_connection:         { category: 'networking', kind: 'peering',    label: 'VPC Peering' },
   aws_transit_gateway:                { category: 'networking', kind: 'tgw',        label: 'Transit Gateway' },
   aws_route_table:                    { category: 'networking', kind: 'route_table', label: 'Route Table' },
+  aws_security_group:                 { category: 'security',   kind: 'security_group', label: 'Security Group' },
+  aws_security_group_rule:            { category: 'security',   kind: 'security_group', label: 'Security Group Rule' },
 
   aws_db_instance:                    { category: 'database',   kind: 'rds',        label: 'RDS' },
   aws_rds_cluster:                    { category: 'database',   kind: 'aurora',     label: 'Aurora Cluster' },
@@ -150,14 +155,24 @@ const RESOURCE_MAP = {
   aws_redshift_cluster:               { category: 'database',   kind: 'redshift',   label: 'Redshift' },
   aws_docdb_cluster:                  { category: 'database',   kind: 'docdb',      label: 'DocumentDB' },
   aws_neptune_cluster:                { category: 'database',   kind: 'neptune',    label: 'Neptune' },
+  aws_db_subnet_group:                { category: 'database',   kind: 'db_subnet_group', label: 'DB Subnet Group' },
 
   aws_dynamodb_table:                 { category: 'database',   kind: 'dynamodb',   label: 'DynamoDB', external: true },
   aws_s3_bucket:                      { category: 'storage',    kind: 's3',         label: 'S3 Bucket', external: true },
   aws_efs_file_system:                { category: 'storage',    kind: 'efs',        label: 'EFS' },
 
   aws_lambda_function:                { category: 'compute',    kind: 'lambda',     label: 'Lambda', external: true },
+  aws_launch_template:                { category: 'compute',    kind: 'launch_template', label: 'Launch Template' },
   aws_api_gateway_rest_api:           { category: 'networking', kind: 'apigw',      label: 'API Gateway', external: true },
   aws_apigatewayv2_api:               { category: 'networking', kind: 'apigw',      label: 'API Gateway', external: true },
+
+  aws_iam_role:                       { category: 'security',   kind: 'iam_role',   label: 'IAM Role', external: true },
+  aws_iam_policy:                     { category: 'security',   kind: 'iam_policy', label: 'IAM Policy', external: true },
+  aws_iam_role_policy:                { category: 'security',   kind: 'iam_policy', label: 'IAM Role Policy', external: true },
+  aws_iam_instance_profile:           { category: 'security',   kind: 'iam_profile', label: 'IAM Instance Profile', external: true },
+  aws_ssm_parameter:                  { category: 'security',   kind: 'ssm_parameter', label: 'SSM Parameter', external: true },
+  aws_acm_certificate:                { category: 'security',   kind: 'acm',        label: 'ACM Certificate', external: true },
+  aws_acm_certificate_validation:     { category: 'security',   kind: 'acm',        label: 'ACM Certificate Validation', external: true },
 
   aws_cloudfront_distribution:        { category: 'edge',       kind: 'cloudfront', label: 'CloudFront', external: true },
   aws_wafv2_web_acl:                  { category: 'security',   kind: 'waf',        label: 'WAF', external: true },
@@ -172,10 +187,8 @@ const RESOURCE_MAP = {
 // diagrams don't draw route tables/SGs/target groups as boxes either).
 const SUPPORT_TYPES = new Set([
   'aws_vpc', 'aws_subnet', 'aws_route', 'aws_route_table_association',
-  'aws_security_group', 'aws_security_group_rule', 'aws_lb_target_group', 'aws_lb_listener',
-  'aws_lb_listener_rule', 'aws_lb_target_group_attachment', 'aws_launch_template',
-  'aws_launch_configuration', 'aws_iam_role', 'aws_iam_policy', 'aws_iam_role_policy',
-  'aws_iam_role_policy_attachment', 'aws_iam_instance_profile', 'aws_db_subnet_group',
+  'aws_security_group_rule', 'aws_lb_target_group_attachment',
+  'aws_launch_configuration', 'aws_iam_role_policy_attachment',
   'aws_elasticache_subnet_group', 'aws_wafv2_web_acl_association', 'aws_lambda_permission',
   'aws_apigatewayv2_integration', 'aws_apigatewayv2_route', 'aws_api_gateway_integration',
   'aws_lambda_function_url', 'aws_route53_record', 'aws_key_pair', 'aws_eip',
@@ -188,15 +201,15 @@ const SUPPORT_TYPES = new Set([
 ]);
 
 const PREFIX_CATEGORY = [
-  [/^aws_(eks|ecs|batch|apprunner|elastic_beanstalk|autoscaling|launch_template|instance|imagebuilder)/, 'compute', 'ec2'],
-  [/^aws_(lb|alb|elb|nat_gateway|internet_gateway|vpc|subnet|route_table|route53|globalaccelerator|transit_gateway|vpn|directconnect|dx_|network|customer_gateway|gateway_load_balancer)/, 'networking', 'default'],
-  [/^aws_(db_|rds|aurora|elasticache|dax|neptune|docdb|redshift|memorydb|keyspaces)/, 'database', 'rds'],
-  [/^aws_(s3|ebs|efs|fsx|backup|storagegateway)/, 'storage', 's3'],
-  [/^aws_(iam|kms|secretsmanager|ssm_|waf|shield|guardduty|securityhub|inspector|macie|acm|acmpca|cognito|organizations|fms|lakeformation)/, 'security', 'default'],
-  [/^aws_(sns|sqs|eventbridge|appsync|mq_|stepfunctions|pipes|scheduler|pinpoint)/, 'integration', 'default'],
-  [/^aws_(athena|glue|kinesis|quicksight|opensearch|timestream|msk|databrew|dataexchange)/, 'analytics', 'default'],
-  [/^aws_(ecr|ecrpublic|ecs|eks|batch)/, 'compute', 'ecs'],
-  [/^aws_(cloudwatch|cloudtrail|config|budgets|grafana|prometheus|xray|synthetics|devopsguru|resourcegroups)/, 'monitoring', 'default'],
+  [/^aws_(eks|ecs|batch|apprunner|elastic_beanstalk|autoscaling|launch_template|launch_configuration|instance|imagebuilder|spot_fleet|lambda)/, 'compute', 'ec2'],
+  [/^aws_(lb|alb|elb|nat_gateway|internet_gateway|vpc|subnet|route_table|route53|globalaccelerator|transit_gateway|vpn|directconnect|dx_|network|customer_gateway|gateway_load_balancer|networkfirewall|flow_log|ipam)/, 'networking', 'default'],
+  [/^aws_(db_|rds|aurora|elasticache|dax|neptune|docdb|redshift|memorydb|keyspaces|timestream|opensearch|opensearchserverless)/, 'database', 'rds'],
+  [/^aws_(s3|ebs|efs|fsx|backup|storagegateway|datasync|transfer|ecr|ecrpublic)/, 'storage', 's3'],
+  [/^aws_(iam|kms|secretsmanager|ssm_|waf|shield|guardduty|securityhub|inspector|macie|acm|acmpca|cognito|organizations|fms|lakeformation|ssoadmin|directory_service|ram_resource|verifiedaccess)/, 'security', 'default'],
+  [/^aws_(sns|sqs|eventbridge|appsync|mq_|stepfunctions|pipes|scheduler|pinpoint|ses_|chatbot)/, 'integration', 'default'],
+  [/^aws_(athena|glue|kinesis|quicksight|opensearch|timestream|msk|emr|databrew|dataexchange|lakeformation)/, 'analytics', 'default'],
+  [/^aws_(cloudwatch|cloudtrail|config|budgets|grafana|prometheus|xray|synthetics|devopsguru|resourcegroups|ce_|fis_|drs_|servicecatalog|organizations)/, 'monitoring', 'default'],
+  [/^aws_(sagemaker|bedrock|rekognition|comprehend)/, 'ml', 'default'],
 ];
 
 function inferResourceMapping(resourceType) {
@@ -205,6 +218,7 @@ function inferResourceMapping(resourceType) {
     if (pattern.test(resourceType)) {
       if (category === 'monitoring') return { category: 'security', kind, label: 'Monitoring Resource', external: true };
       if (category === 'analytics') return { category: 'integration', kind, label: 'Analytics Resource', external: true };
+      if (category === 'ml') return { category: 'integration', kind, label: 'Machine Learning Resource', external: true };
       if (category === 'security' && /^aws_(iam|kms|secretsmanager|ssm_|cognito|acm|acmpca)/.test(resourceType)) {
         return { category, kind, label: 'Security / Identity Resource', external: true };
       }
@@ -232,8 +246,15 @@ function inferResourceMapping(resourceType) {
 
 // ── Public entry point ──────────────────────────────────────────────────────
 function buildArchitectureModel(parsed) {
-  const { resources, providers, parseWarnings, variables } = parsed;
+  const { resources, providers, parseWarnings, variables, backends } = parsed;
   const warnings = [...parseWarnings];
+  const backendBlocks = Array.isArray(backends) ? backends : [];
+  const hasS3Backend = backendBlocks.some(block =>
+    Array.isArray(block.labels) && block.labels.some(label => String(label).toLowerCase() === 's3')
+  );
+  if (!hasS3Backend) {
+    warnings.push('No S3 remote state backend was detected. Use an encrypted S3 backend and locking for shared/team deployments.');
+  }
   const variablesByName = variables || {};
 
   const resourcesByKey = {};
@@ -377,6 +398,19 @@ function buildArchitectureModel(parsed) {
       public: false, hasNat: false,
       reason: rt ? 'route table has no Internet/NAT Gateway route' : 'no route table association found (defaulted to private)',
     };
+  });
+  const publicSubnetCount = subnets.filter(s => subnetInfo[s.key]?.public).length;
+  const privateSubnetCount = subnets.filter(s => !subnetInfo[s.key]?.public).length;
+  if (privateSubnetCount > publicSubnetCount) {
+    warnings.push(`There are ${privateSubnetCount} private subnets and ${publicSubnetCount} public subnets; subnet CIDR lists should not make private_subnet_cidrs longer than public_subnet_cidrs.`);
+  }
+  subnets.forEach(subnet => {
+    if (!subnetInfo[subnet.key]?.public) {
+      const reason = subnetInfo[subnet.key]?.reason || '';
+      if (reason.includes('no route table association')) {
+        warnings.push(`Private subnet "${displayNameFor(subnet)}" has no explicit private route table association. Add a private route table and no internet route.`);
+      }
+    }
   });
 
   // ── AZ resolution ─────────────────────────────────────────────────────
@@ -837,6 +871,7 @@ function buildArchitectureModel(parsed) {
   const apigws = resources.filter(r => r.type === 'aws_api_gateway_rest_api' || r.type === 'aws_apigatewayv2_api');
   const lambdas = resources.filter(r => r.type === 'aws_lambda_function');
   const albs = resources.filter(r => ['aws_lb', 'aws_alb', 'aws_elb'].includes(r.type));
+  const listeners = resources.filter(r => r.type === 'aws_lb_listener');
   const wafAssocs = resources.filter(r => r.type === 'aws_wafv2_web_acl_association');
 
   cloudfronts.forEach(cf => addEdge(CLIENT, cf.key, 'HTTPS'));
@@ -846,7 +881,30 @@ function buildArchitectureModel(parsed) {
   if (!cloudfronts.length && !apigws.length && albs.length) {
     albs.forEach(alb => {
       const internal = asBool(alb.attrs.internal);
-      if (internal !== true) addEdge(CLIENT, alb.key, 'HTTPS');
+      if (internal !== true) {
+        const albListeners = listeners.filter(listener => firstRef(listener.attrs.load_balancer_arn) === alb.key);
+        const listenerLabels = [];
+        albListeners.forEach(listener => {
+          const protocol = (asString(listener.attrs.protocol) || '').toUpperCase();
+          const port = asNumber(listener.attrs.port);
+          const actions = normalizeBlockList(listener.attrs.default_action).filter(a => a && a.type === 'block');
+          const redirectsToHttps = actions.some(action => asString(action.attrs.type) === 'redirect');
+          if (protocol === 'HTTPS' || port === 443) {
+            listenerLabels.push('HTTPS:443');
+          } else if (protocol === 'HTTP' && port === 80 && redirectsToHttps) {
+            listenerLabels.push('HTTP:80 → HTTPS redirect');
+          } else if (protocol === 'HTTP' || port === 80) {
+            listenerLabels.push('HTTP:80');
+          }
+        });
+        const label = listenerLabels.length
+          ? [...new Set(listenerLabels)].join(' · ')
+          : 'HTTP:80';
+        if (!listenerLabels.some(value => value.includes('HTTPS'))) {
+          warnings.push(`ALB "${displayNameFor(alb)}" has no HTTPS listener on port 443. Add an ACM certificate and an HTTP:80 → HTTPS:443 redirect.`);
+        }
+        addEdge(CLIENT, alb.key, label);
+      }
     });
   }
 
@@ -870,32 +928,45 @@ function buildArchitectureModel(parsed) {
   }
 
   // Listener → target group → attached compute
-  const listeners = resources.filter(r => r.type === 'aws_lb_listener');
   const targetGroups = resources.filter(r => r.type === 'aws_lb_target_group');
   const tgAttachments = resources.filter(r => r.type === 'aws_lb_target_group_attachment');
   listeners.forEach(listener => {
     const albRef = firstRef(listener.attrs.load_balancer_arn);
     const defaultAction = listener.attrs.default_action;
     const actions = normalizeBlockList(defaultAction).filter(a => a && a.type === 'block');
+    const protocol = (asString(listener.attrs.protocol) || 'HTTP').toUpperCase();
+    const port = asNumber(listener.attrs.port) || (protocol === 'HTTPS' ? 443 : 80);
+    const listenerLabel = `${protocol}:${port}`;
+    if (protocol === 'HTTPS' && !listener.attrs.certificate_arn) {
+      warnings.push(`HTTPS listener "${displayNameFor(listener)}" does not reference an ACM certificate ARN.`);
+    }
     actions.forEach(action => {
       const tgRef = firstRef(action.attrs.target_group_arn);
+      if (asString(action.attrs.type) === 'redirect') return;
       if (!albRef || !tgRef) return;
       // resources whose target_group_arns list includes this TG
       resources.forEach(r => {
         if (r.attrs.target_group_arns && extractRefs(r.attrs.target_group_arns).includes(tgRef) && nodesById[r.key]) {
-          addEdge(albRef, r.key, 'HTTP');
+          addEdge(albRef, tgRef, listenerLabel);
+          addEdge(tgRef, r.key, listenerLabel);
         }
       });
       tgAttachments.forEach(att => {
         if (firstRef(att.attrs.target_group_arn) === tgRef) {
           const targetRef = firstRef(att.attrs.target_id);
-          if (targetRef && nodesById[targetRef]) addEdge(albRef, targetRef, 'HTTP');
+          if (targetRef && nodesById[targetRef]) {
+            addEdge(albRef, tgRef, listenerLabel);
+            addEdge(tgRef, targetRef, listenerLabel);
+          }
         }
       });
       // ECS service load_balancer block referencing this TG
       resources.filter(r => r.type === 'aws_ecs_service').forEach(svc => {
         normalizeBlockList(svc.attrs.load_balancer).filter(b => b && b.type === 'block').forEach(b => {
-          if (firstRef(b.attrs.target_group_arn) === tgRef && nodesById[svc.key]) addEdge(albRef, svc.key, 'HTTP');
+          if (firstRef(b.attrs.target_group_arn) === tgRef && nodesById[svc.key]) {
+            addEdge(albRef, tgRef, listenerLabel);
+            addEdge(tgRef, svc.key, listenerLabel);
+          }
         });
       });
     });
@@ -904,6 +975,59 @@ function buildArchitectureModel(parsed) {
   // its ALB (via aws_lb reference elsewhere is unavailable) — skipped: TGs
   // are useless without a listener, so no edge is added (nothing to infer).
   void targetGroups;
+
+  // Launch template → EC2 / Auto Scaling Group.
+  resources.filter(r => r.type === 'aws_launch_template').forEach(template => {
+    const userData = asString(template.attrs.user_data);
+    const rawUserData = template.attrs.user_data?.raw || userData || '';
+    if (!rawUserData || /placeholder|hello world|welcome to nginx|coming soon/i.test(String(rawUserData))) {
+      warnings.push(`Launch template "${displayNameFor(template)}" has no real application bootstrap steps or appears to contain a placeholder nginx page.`);
+    }
+    resources.forEach(target => {
+      if (!['aws_instance', 'aws_autoscaling_group'].includes(target.type)) return;
+      let referencesTemplate = false;
+      const launchBlock = normalizeBlockList(target.attrs.launch_template).filter(b => b && b.type === 'block');
+      const launchBlockMatch = launchBlock.some(b => firstRef(b.attrs.id) === template.key);
+      const launchTemplateAttr = target.attrs.launch_template_id
+        ? extractRefs(target.attrs.launch_template_id).includes(template.key)
+        : false;
+      referencesTemplate = launchBlockMatch || launchTemplateAttr;
+      if (referencesTemplate && nodesById[target.key]) {
+        addEdge(template.key, target.key, 'Launch configuration');
+      }
+    });
+  });
+
+  // IAM role/profile → compute.
+  const iamProfiles = resources.filter(r => r.type === 'aws_iam_instance_profile');
+  iamProfiles.forEach(profile => {
+    const roleRef = firstRef(profile.attrs.role);
+    const profileRef = profile.key;
+    resources.forEach(target => {
+      if (!['aws_instance', 'aws_launch_template', 'aws_autoscaling_group'].includes(target.type)) return;
+      const directProfileRefs = target.attrs.iam_instance_profile
+        ? extractRefs(target.attrs.iam_instance_profile)
+        : [];
+      const launchBlocks = normalizeBlockList(target.attrs.launch_template).filter(b => b && b.type === 'block');
+      const launchProfileRefs = launchBlocks.flatMap(b => b.attrs.iam_instance_profile ? extractRefs(b.attrs.iam_instance_profile) : []);
+      if (directProfileRefs.includes(profileRef) || launchProfileRefs.includes(profileRef)) {
+        if (nodesById[target.key]) addEdge(profileRef, target.key, 'IAM instance profile');
+      }
+    });
+    if (roleRef && nodesById[roleRef] && nodesById[profileRef]) {
+      addEdge(roleRef, profileRef, 'Assumes role');
+    }
+  });
+
+  // SSM parameters referenced by EC2 user_data or instance attributes.
+  resources.filter(r => r.type === 'aws_ssm_parameter').forEach(parameter => {
+    resources.filter(r => r.type === 'aws_instance').forEach(instance => {
+      const refs = extractRefsDeep(instance.attrs);
+      if (refs.includes(parameter.key) && nodesById[instance.key]) {
+        addEdge(instance.key, parameter.key, 'Boot-time SSM parameter', 'dashed');
+      }
+    });
+  });
 
   // Private-subnet resources → NAT Gateway (outbound egress via the private
   // route table's 0.0.0.0/0 → NAT route). Labeled to name the route table
@@ -925,6 +1049,15 @@ function buildArchitectureModel(parsed) {
     }
   });
 
+  // Placement warnings that are visible in HCL but easy to miss in diagrams.
+  Object.values(subnetBuckets).forEach(subnetEntry => {
+    subnetEntry.resources.forEach(resource => {
+      if (subnetEntry.public && resource.type === 'aws_instance') {
+        warnings.push(`EC2 "${resource.name}" is placed in public subnet "${subnetEntry.name}". Move application instances to private subnets and access them through an ALB.`);
+      }
+    });
+  });
+
   // Public-subnet resources → Internet Gateway (via the public route
   // table's 0.0.0.0/0 → IGW route). This is the public-side counterpart of
   // the NAT edge above — without it the IGW was drawn as an orphan box with
@@ -932,9 +1065,10 @@ function buildArchitectureModel(parsed) {
   Object.values(vpcsByKey).forEach(vpcEntry => {
     if (!vpcEntry.igw) return;
     Object.values(vpcEntry.azMap).forEach(az => {
-      az.public_subnets.forEach(subnetEntry => {
-        subnetEntry.resources.forEach(res => addEdge(res.id, vpcEntry.igw.id, 'Public Route Table (0.0.0.0/0 → IGW)', 'dashed'));
-      });
+      // Public route-table associations are represented by the route-table
+      // node and its explicit 0.0.0.0/0 → IGW edge. Avoid duplicating one
+      // arrow per resource/subnet, especially for count-expanded subnets.
+      void az;
     });
   });
 
@@ -968,16 +1102,66 @@ function buildArchitectureModel(parsed) {
   securityGroups.forEach(sg => {
     const targetUsers = (sgResourceUsers[sg.key] || []).filter(k => nodesById[k]);
     if (!targetUsers.length) return;
+    targetUsers.forEach(targetUser => {
+      if (nodesById[sg.key]) addEdge(sg.key, targetUser, 'Attached security group', 'dashed');
+    });
     normalizeBlockList(sg.attrs.ingress).filter(b => b && b.type === 'block').forEach(rule => {
-      const sourceSgRefs = rule.attrs.security_groups ? extractRefs(rule.attrs.security_groups) : [];
-      if (!sourceSgRefs.length) return; // CIDR-based rule, not an SG-to-SG relationship — nothing to draw
       const label = sgRuleLabel(rule.attrs);
+      const sourceSgRefs = rule.attrs.security_groups ? extractRefs(rule.attrs.security_groups) : [];
+      const cidrRefs = [
+        ...extractRawRefs(rule.attrs.cidr_blocks),
+        ...extractRawRefs(rule.attrs.cidr_ipv4),
+        ...extractRawRefs(rule.attrs.cidr_ipv6),
+      ];
+      const cidrNodes = [
+        rule.attrs.cidr_blocks,
+        rule.attrs.cidr_ipv4,
+        rule.attrs.cidr_ipv6,
+      ].filter(Boolean);
+      function nodeContainsOpenCidr(node) {
+        if (!node) return false;
+        if (node.type === 'list') return node.items.some(nodeContainsOpenCidr);
+        const raw = node.raw || node.value || '';
+        return String(raw).includes('0.0.0.0/0') || String(raw).includes('::/0');
+      }
+      const hasOpenCidr = cidrNodes.some(nodeContainsOpenCidr);
+      if (hasOpenCidr) {
+        targetUsers.forEach(targetUser => addEdge(CLIENT, targetUser, `${label} (0.0.0.0/0)`));
+      }
+      if (!sourceSgRefs.length) return;
       sourceSgRefs.forEach(srcSg => {
         (sgResourceUsers[srcSg] || []).filter(k => nodesById[k]).forEach(srcRes => {
           targetUsers.forEach(tgtRes => addEdge(srcRes, tgtRes, label));
         });
       });
     });
+  });
+
+  // Standalone aws_security_group_rule resources also carry real topology:
+  // source-security-group rules attach source compute to target compute,
+  // while 0.0.0.0/0 ingress rules start at the Internet/Users node.
+  resources.filter(r => r.type === 'aws_security_group_rule').forEach(rule => {
+    const type = (asString(rule.attrs.type) || '').toLowerCase();
+    if (type && type !== 'ingress') return;
+    const targetSgRef = firstRef(rule.attrs.security_group_id);
+    const sourceSgRef = firstRef(rule.attrs.source_security_group_id);
+    const targetUsers = (sgResourceUsers[targetSgRef] || []).filter(k => nodesById[k]);
+    const label = sgRuleLabel(rule.attrs);
+    if (sourceSgRef) {
+      (sgResourceUsers[sourceSgRef] || []).filter(k => nodesById[k]).forEach(sourceUser => {
+        targetUsers.forEach(targetUser => addEdge(sourceUser, targetUser, label));
+      });
+    }
+    const cidrNode = rule.attrs.cidr_blocks;
+    let openCidr = false;
+    if (cidrNode?.type === 'list') {
+      openCidr = cidrNode.items.some(item => String(item?.value || item?.raw || '').includes('0.0.0.0/0'));
+    } else if (cidrNode) {
+      openCidr = String(cidrNode.value || cidrNode.raw || '').includes('0.0.0.0/0');
+    }
+    if (openCidr) {
+      targetUsers.forEach(targetUser => addEdge(CLIENT, targetUser, `${label} (0.0.0.0/0)`));
+    }
   });
 
   // Security-group sharing → app tier to database tier

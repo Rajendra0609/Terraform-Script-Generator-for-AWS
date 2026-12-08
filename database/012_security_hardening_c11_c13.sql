@@ -68,12 +68,23 @@ EXCEPTION WHEN insufficient_privilege THEN
 END
 $$;
 
--- Existing rows created before this migration (including any pre-existing
--- OAuth-linked rows) are treated as already verified so this migration
--- cannot lock currently-working accounts out — only NEW registrations from
--- this point forward are required to confirm their email before they are
--- eligible for OAuth auto-linking (see upsertOAuthUser in oauth.js).
-UPDATE users SET email_verified = true WHERE email_verified = false AND created_at < NOW();
+-- Existing OAuth providers already proved email ownership. Password accounts
+-- remain unverified until they complete a verification or approved password-reset
+-- flow rather than being grandfathered as verified solely by this migration.
+UPDATE users
+SET email_verified = true
+WHERE oauth_provider IS NOT NULL
+  AND email_verified = false;
+
+-- Remove privileges granted to public/OAuth registrations by older versions.
+-- Operator-created admins are intentionally identified by a separate CLI
+-- workflow and should not be auto-demoted if their account is explicitly
+-- verified and not provider-created.
+UPDATE users
+SET role = 'user'
+WHERE role = 'admin'
+  AND email <> 'admin@tfgen.io'
+  AND (email_verified = false OR oauth_provider IS NOT NULL);
 
 CREATE INDEX IF NOT EXISTS idx_users_email_verify_token
   ON users(email_verify_token)

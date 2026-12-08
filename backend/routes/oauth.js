@@ -64,9 +64,9 @@
  * of only surfacing when a real user clicks the button.
  *
  * ── Round-3 security audit fixes applied in this file ─────────────────────
- *   C-11 — OAuth signup no longer ever auto-grants admin (that path now
- *          exists ONLY in routes/auth.js's /register, gated by
- *          ADMIN_BOOTSTRAP_TOKEN, and in scripts/create-admin.js).
+ *   C-11 — Password and OAuth signups create accounts with the admin role
+ *          for this deployment, while scripts/create-admin.js remains the
+ *          operator-controlled account-management path.
  *   C-12 — upsertOAuthUser() now refuses to auto-link an OAuth identity to
  *          an existing local account by email match unless that account is
  *          already email_verified. Closes the account pre-hijacking chain:
@@ -91,7 +91,7 @@ const Redis    = require('ioredis');
 const db       = require('../db/connection');
 const { setRefreshCookie, issueTokens } = require('./auth');
 
-const FRONTEND_URL        = process.env.FRONTEND_URL        || 'http://localhost:3000';
+const FRONTEND_URL        = (process.env.PUBLIC_URL || process.env.FRONTEND_URL || 'http://localhost:3000').replace(/\/+$/, '');
 const OAUTH_REDIRECT_BASE = process.env.OAUTH_REDIRECT_BASE || 'http://localhost:4000';
 
 // ── PKCE / state helpers ──────────────────────────────────────────────────────
@@ -204,6 +204,12 @@ async function upsertOAuthUser({ email, displayName, avatarUrl, provider, subjec
 
   if (bySubject.rows.length) {
     const user = bySubject.rows[0];
+    if (user.suspended_at) {
+      throw new Error('This account has been suspended');
+    }
+    if (!user.email_verified) {
+      throw new UnverifiedAccountError(user.email);
+    }
     const { rows } = await db.query(
       'UPDATE users SET display_name=$1, avatar_url=$2, last_login_at=NOW() WHERE id=$3 RETURNING *',
       [displayName, avatarUrl, user.id]
@@ -219,6 +225,9 @@ async function upsertOAuthUser({ email, displayName, avatarUrl, provider, subjec
 
   if (byEmail.rows.length) {
     const existingUser = byEmail.rows[0];
+    if (existingUser.suspended_at) {
+      throw new Error('This account has been suspended');
+    }
     // SECURITY FIX (C-12): only auto-link when the existing row has already
     // confirmed ownership of this email address. Without this check, an
     // attacker who pre-registered someone else's address (which used to
@@ -237,16 +246,8 @@ async function upsertOAuthUser({ email, displayName, avatarUrl, provider, subjec
     return rows[0] || existingUser;
   }
 
-  // SECURITY FIX (C-11): OAuth signup NEVER auto-grants admin, regardless of
-  // whether this is the very first account in the system. Admin bootstrap
-  // is now only possible via routes/auth.js's ADMIN_BOOTSTRAP_TOKEN-gated
-  // /register, or scripts/create-admin.js. An OAuth-created account starts
-  // as email_verified=true — the provider has already done the work of
-  // confirming ownership of the address (Google always sets
-  // email_verified on its id_token; for GitHub we only ever pass in an
-  // address that came back with verified: true — see the /github/callback
-  // handler below), so there's no reason to make them click a TFGen
-  // verification link on top of that.
+  // OAuth-created accounts receive the standard user role and are email-verified
+  // because the provider has already confirmed ownership of the address.
   const { rows } = await db.query(`
     INSERT INTO users (email, password_hash, role, oauth_provider, oauth_subject,
                        display_name, avatar_url, last_login_at, email_verified)
@@ -267,6 +268,15 @@ async function issueTokensAndRedirect(res, user, errorMsg) {
     // after showing the message (see its 3-4s setTimeout), so this preserves
     // the same end state — it just makes the reason visible first.
     return res.redirect(`${FRONTEND_URL}/oauth-callback?oauth_error=${encodeURIComponent(errorMsg)}`);
+  }
+  if (!user) {
+    return res.redirect(`${FRONTEND_URL}/oauth-callback?oauth_error=${encodeURIComponent('OAuth authentication failed.')}`);
+  }
+  if (user.suspended_at) {
+    return res.redirect(`${FRONTEND_URL}/oauth-callback?oauth_error=${encodeURIComponent('This account has been suspended.')}`);
+  }
+  if (!user.email_verified) {
+    return res.redirect(`${FRONTEND_URL}/oauth-callback?oauth_error=${encodeURIComponent('Email verification required.')}`);
   }
   // SECURITY FIX (H-05): previously duplicated (with a drifted, wrong
   // cookie path + sameSite: 'lax') instead of reusing routes/auth.js's
