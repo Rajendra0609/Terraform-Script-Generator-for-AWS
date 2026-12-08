@@ -83,9 +83,9 @@ jobs:
           PGPASSWORD: postgres
         run: |
           set -e
+          # seed.sql runs last so it sees the final schema, including columns added by migrations
           for file in \
             database/schema.sql \
-            database/seed.sql \
             database/fix_project_versions_owner.sql \
             database/migrate.sql \
             database/migrate_v5_columns.sql \
@@ -99,7 +99,8 @@ jobs:
             database/013_github_connections.sql \
             database/014_aws_session_token.sql \
             database/015_project_github_connections.sql \
-            database/016_production_controls.sql; do
+            database/016_production_controls.sql \
+            database/seed.sql; do
             psql -v ON_ERROR_STOP=1 -h localhost -U postgres -d tfgen_test -f "$file"
           done
 
@@ -214,7 +215,8 @@ jobs:
           promtool check rules prometheus-alerts.yml
       - name: YAML and JSON parse
         run: |
-          python3 -c "import sys, yaml; [yaml.safe_load(open(f)) for f in sys.argv[1:]]" \
+          # safe_load_all: Kubernetes manifests may hold several documents separated by ---
+          python3 -c "import sys, yaml; [list(yaml.safe_load_all(open(f))) for f in sys.argv[1:]]" \
             docker-compose.yml docker-compose.observability.yml docker-compose.elk.yml \
             observability/elk/filebeat.yml observability/prometheus.yml .github/workflows/ci.yml \
             k8s/*.yaml
