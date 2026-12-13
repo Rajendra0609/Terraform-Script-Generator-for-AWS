@@ -1,3 +1,9 @@
+/* global globalThis */
+
+import React from "react";
+
+// Your existing code...
+
 import React, { useEffect, useState } from 'react';
 import { githubAPI } from '../api/client';
 import { useAuth } from '../contexts/AuthContext';
