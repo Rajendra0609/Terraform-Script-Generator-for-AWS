@@ -26,10 +26,11 @@ export default function GitHubPanel({ c, projectId, project, hcl, splitFiles, on
   const canManageConnection = projectRole === 'owner' || projectRole === 'admin';
 
   const sha256Text = async (value) => {
-    if (!globalThis.crypto?.subtle) return '';
+    const cryptoApi = window.crypto;
+    if (!cryptoApi?.subtle) return '';
     const normalized = String(value || '').replace(/\r\n/g, '\n').trim();
     const bytes = new TextEncoder().encode(normalized);
-    const digest = await globalThis.crypto.subtle.digest('SHA-256', bytes);
+    const digest = await cryptoApi.subtle.digest('SHA-256', bytes);
     return Array.from(new Uint8Array(digest)).map((byte) => byte.toString(16).padStart(2, '0')).join('');
   };
 
