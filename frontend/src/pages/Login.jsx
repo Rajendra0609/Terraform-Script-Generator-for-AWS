@@ -110,6 +110,7 @@ export default function Login({ initialMode = 'login' }) {
   const [forgotLoading,     setForgotLoading]     = useState(false);
   const [forgotError,       setForgotError]       = useState('');
   const [registrationCompleteEmail, setRegistrationCompleteEmail] = useState('');
+  const [registrationEmailDelivery, setRegistrationEmailDelivery] = useState('queued');
   const [verificationResendLoading, setVerificationResendLoading] = useState(false);
   const [verificationResendMessage, setVerificationResendMessage] = useState('');
 
@@ -142,6 +143,7 @@ export default function Login({ initialMode = 'login' }) {
     setShowPassword(false); setShowConfirmPassword(false);
     setTermsAccepted(false);
     setRegistrationCompleteEmail('');
+    setRegistrationEmailDelivery('queued');
   }
 
   // ── Validation ────────────────────────────────────────────────────────────
@@ -316,6 +318,7 @@ export default function Login({ initialMode = 'login' }) {
         const registration = await register(normalizedEmail, password);
         if (registration?.verificationRequired) {
           setRegistrationCompleteEmail(registration.email || normalizedEmail);
+          setRegistrationEmailDelivery(registration.emailDelivery || 'queued');
           setVerificationResendMessage('');
           setAuthStage('idle');
           return;
@@ -373,8 +376,16 @@ export default function Login({ initialMode = 'login' }) {
     setVerificationResendLoading(true);
     setVerificationResendMessage('');
     try {
-      await API.post('/api/auth/resend-verification', { email: registrationCompleteEmail }, { timeout: 30000 });
-      setVerificationResendMessage('If this account needs verification, a new verification request was sent.');
+      const r = await API.post('/api/auth/resend-verification', { email: registrationCompleteEmail }, { timeout: 30000 });
+      if (r.data?.emailDelivery === 'sent') {
+        setVerificationResendMessage('A new verification email was sent.');
+      } else if (r.data?.emailDelivery === 'not_configured') {
+        setVerificationResendMessage('Email delivery is not configured on this server.');
+      } else if (r.data?.emailDelivery === 'failed') {
+        setVerificationResendMessage('The verification email could not be sent. Try again later.');
+      } else {
+        setVerificationResendMessage('If this account needs verification, a new verification request was sent.');
+      }
     } catch (err) {
       setVerificationResendMessage(err.response?.data?.error || 'Could not process the verification resend request.');
     } finally {
@@ -516,8 +527,9 @@ export default function Login({ initialMode = 'login' }) {
               <div style={{ fontSize: 48, marginBottom: 16 }}>📧</div>
               <h2 style={{ margin: '0 0 8px', fontSize: 22, fontWeight: 800, color: '#111827' }}>Verify your email</h2>
               <p style={{ margin: '0 0 20px', fontSize: 14, color: '#6B7280', lineHeight: 1.6 }}>
-                We created your account. Check <strong>{registrationCompleteEmail}</strong> for a verification link.
-                The link must be confirmed before sign-in.
+                {registrationEmailDelivery === 'not_configured'
+                  ? <>Your account was created, but email delivery is not configured. Contact the administrator to verify <strong>{registrationCompleteEmail}</strong>.</>
+                  : <>We created your account. Check <strong>{registrationCompleteEmail}</strong> for a verification link. The link must be confirmed before sign-in.</>}
               </p>
               {verificationResendMessage && (
                 <div role="status" style={{ ...fieldErrStyle, color: '#065F46', justifyContent: 'center', marginBottom: 12 }}>
