@@ -3,6 +3,57 @@
 -- Aligned with AWS Cloud Learning Roadmap (DevOps + Admin paths)
 -- =============================================================================
 
+-- Keep seed.sql compatible with fresh databases. These columns are normally
+-- added by migrations, but seed.sql is a legacy migration and must be able to
+-- bootstrap a database on its own.
+ALTER TABLE users
+  ADD COLUMN IF NOT EXISTS email_verified BOOLEAN NOT NULL DEFAULT false,
+  ADD COLUMN IF NOT EXISTS email_verify_token TEXT,
+  ADD COLUMN IF NOT EXISTS email_verify_token_expires_at TIMESTAMP,
+  ADD COLUMN IF NOT EXISTS must_change_password BOOLEAN NOT NULL DEFAULT false,
+  ADD COLUMN IF NOT EXISTS auth_session_version INTEGER NOT NULL DEFAULT 0,
+  ADD COLUMN IF NOT EXISTS oauth_provider VARCHAR(50),
+  ADD COLUMN IF NOT EXISTS oauth_subject TEXT,
+  ADD COLUMN IF NOT EXISTS display_name VARCHAR(255),
+  ADD COLUMN IF NOT EXISTS avatar_url TEXT,
+  ADD COLUMN IF NOT EXISTS last_login_at TIMESTAMP,
+  ADD COLUMN IF NOT EXISTS suspended_at TIMESTAMP;
+
+-- In-app notification tables are required by the notification UI. Creating
+-- them here also makes seed.sql safe for a first-time bare-metal migration.
+CREATE TABLE IF NOT EXISTS notifications (
+  id         UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  user_id    UUID          NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  type       VARCHAR(100)  NOT NULL,
+  title      VARCHAR(255)  NOT NULL,
+  body       TEXT,
+  link       TEXT,
+  actor_id   UUID          REFERENCES users(id) ON DELETE SET NULL,
+  read_at    TIMESTAMP,
+  created_at TIMESTAMP     NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_notifications_user_unread
+  ON notifications(user_id, created_at DESC)
+  WHERE read_at IS NULL;
+
+CREATE INDEX IF NOT EXISTS idx_notifications_user_all
+  ON notifications(user_id, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS user_preferences (
+  user_id              UUID    PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+  notify_email         BOOLEAN NOT NULL DEFAULT true,
+  notify_inapp         BOOLEAN NOT NULL DEFAULT true,
+  webhook_url          TEXT,
+  webhook_secret       TEXT,
+  notify_plan_done     BOOLEAN NOT NULL DEFAULT true,
+  notify_apply_done    BOOLEAN NOT NULL DEFAULT true,
+  notify_cr_review     BOOLEAN NOT NULL DEFAULT true,
+  notify_policy_fail   BOOLEAN NOT NULL DEFAULT true,
+  oauth_provider       VARCHAR(50),
+  updated_at           TIMESTAMP NOT NULL DEFAULT NOW()
+);
+
 -- Default operator account. The initial password is deliberately temporary;
 -- the account is forced to change it at first login.
 INSERT INTO users (
@@ -21,6 +72,32 @@ VALUES (
 )
 ON CONFLICT (email) DO UPDATE SET
   role='admin',
+  email_verified=true,
+  must_change_password=
+    CASE
+      WHEN users.password_hash =
+        '$2b$12$Sx3oeciX4g9gmaOAlJ0.xOxy6w3uH5BWAynJx8EYuKBz9xeuq/ciq'
+      THEN true
+      ELSE users.must_change_password
+    END;
+
+-- Demo account used by the login screen and local smoke tests.
+INSERT INTO users (
+  email,
+  password_hash,
+  role,
+  email_verified,
+  must_change_password
+)
+VALUES (
+  'demo@tfgen.io',
+  '$2b$12$hyfhUCl/U12NqtVVUmLDfuB1xFYeOflSmbhLeMfMJjUbt3GQd3ovW',
+  'user',
+  true,
+  false
+)
+ON CONFLICT (email) DO UPDATE SET
+  role='user',
   email_verified=true;
 
 -- ─────────────────────────────────────────────────────────────────────────────
@@ -30,7 +107,7 @@ ON CONFLICT (email) DO UPDATE SET
 INSERT INTO templates (service_type, label, category, icon, schema_def, template_body, module_body) VALUES (
   'ec2', 'EC2 Instance', 'Compute', 'SERVER',
   '[{"id":"name","label":"Resource Name","type":"text","default":"my_ec2","required":true},{"id":"ami_id","label":"AMI ID","type":"text","default":"ami-0c55b159cbfafe1f0","required":true},{"id":"instance_type","label":"Instance Type","type":"select","options":["t2.micro","t2.small","t2.medium","t3.nano","t3.micro","t3.small","t3.medium","t3.large","t3.xlarge","m5.large","m5.xlarge","c5.large","c5.xlarge","r5.large"],"default":"t3.micro"},{"id":"key_name","label":"Key Pair Name","type":"text","default":"my-key-pair"},{"id":"subnet_id","label":"Subnet ID / Reference","type":"text","default":""},{"id":"vpc_security_group_ids","label":"Security Group IDs (comma-sep)","type":"text","default":""},{"id":"associate_public_ip","label":"Associate Public IP","type":"select","options":["true","false"],"default":"false"},{"id":"monitoring","label":"Detailed Monitoring","type":"select","options":["true","false"],"default":"true"},{"id":"user_data","label":"Boot Script","type":"text","default":"#!/bin/bash\\nset -euo pipefail\\nif command -v dnf >/dev/null 2>&1; then dnf install -y nginx; elif command -v yum >/dev/null 2>&1; then yum install -y nginx; else apt-get update -y && apt-get install -y nginx; fi\\nmkdir -p /usr/share/nginx/html\\nprintf \\"ok\\\\n\\" >/usr/share/nginx/html/health\\nsystemctl enable --now nginx || service nginx start"},{"id":"volume_size","label":"Root Volume Size (GB)","type":"number","default":"20"},{"id":"volume_type","label":"Volume Type","type":"select","options":["gp3","gp2","io1","io2"],"default":"gp3"}]',
-\n    volume_size = {{volume_size}}\n    volume_type = "{{volume_type}}" \n    encrypted   = true\n  }\n\n  tags = {\n    Name        = "{{name}}" \n    Environment = "{{environment}}" \n    ManagedBy   = "Terraform"\n  }\n}',
+  'resource "aws_instance" "{{name}}" {\n  ami           = "{{ami_id}}" \n  instance_type = "{{instance_type}}" \n  key_name      = "{{key_name}}" \n\n  subnet_id                   = {{subnet_id}}\n  vpc_security_group_ids      = [{{vpc_security_group_ids}}]\n  associate_public_ip_address = {{associate_public_ip}}\n  monitoring                  = {{monitoring}}\n  user_data                   = <<-EOF\n{{user_data}}\nEOF\n\n  metadata_options {\n    http_tokens = "required"\n  }\n\n  root_block_device {\n    volume_size = {{volume_size}}\n    volume_type = "{{volume_type}}"\n    encrypted   = true\n  }\n\n  tags = {\n    Name        = "{{name}}" \n    Environment = "{{environment}}" \n    ManagedBy   = "Terraform"\n  }\n}',
   'module "{{name}}" {\n  source        = "terraform-aws-modules/ec2-instance/aws" \n  version       = "~> 5.0"\n\n  name                        = "{{name}}"\n  ami                         = "{{ami_id}}"\n  instance_type               = "{{instance_type}}" \n  key_name                    = "{{key_name}}" \n  subnet_id                   = "{{subnet_id}}"\n  vpc_security_group_ids      = [{{vpc_security_group_ids}}]\n  associate_public_ip_address = {{associate_public_ip}}\n  monitoring                  = true\n\n  metadata_options = {\n    http_tokens = "required"\n  }\n\n  root_block_device = [{\n    volume_size = {{volume_size}}\n    volume_type = "{{volume_type}}" \n    encrypted   = true\n  }]\n\n  tags = {\n    Name        = "{{name}}" \n    Environment = "{{environment}}" \n    ManagedBy   = "Terraform"\n  }\n}'
 ) ON CONFLICT (service_type) DO UPDATE SET
   label=EXCLUDED.label, schema_def=EXCLUDED.schema_def,

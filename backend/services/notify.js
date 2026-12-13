@@ -48,37 +48,62 @@ function preferenceColumnForType(type) {
 async function notifyProjectMembers(projectId, notification, opts = {}) {
   try {
     const { rows: recipients } = await db.query(`
-      SELECT DISTINCT u.id AS user_id, u.email
+      SELECT DISTINCT
+        u.id AS user_id,
+        u.email,
+        COALESCE(up.notify_email, true) AS notify_email,
+        COALESCE(up.notify_inapp, true) AS notify_inapp,
+        COALESCE(up.notify_plan_done, true) AS notify_plan_done,
+        COALESCE(up.notify_apply_done, true) AS notify_apply_done,
+        COALESCE(up.notify_cr_review, true) AS notify_cr_review,
+        COALESCE(up.notify_policy_fail, true) AS notify_policy_fail
       FROM (
         SELECT user_id FROM projects WHERE id = $1
         UNION
         SELECT user_id FROM project_members WHERE project_id = $1 AND accepted_at IS NOT NULL
       ) members
       JOIN users u ON u.id = members.user_id
+      LEFT JOIN user_preferences up ON up.user_id = u.id
     `, [projectId]);
 
     if (!recipients.length) return [];
 
-    const { rows: notifRows } = await db.query(`
-      INSERT INTO notifications (user_id, type, title, body, link, actor_id)
-      SELECT u.id, $1, $2, $3, $4, $5
-      FROM unnest($6::uuid[]) AS u(id)
-      RETURNING id
-    `, [
-      notification.type,
-      notification.title,
-      notification.body,
-      notification.link || null,
-      notification.actor_id || null,
-      recipients.map(r => r.user_id),
-    ]).catch(() => ({ rows: [] }));
+    const prefCol = preferenceColumnForType(notification.type);
+    const inAppRecipients = recipients.filter(r =>
+      r.user_id !== notification.actor_id &&
+      r.notify_inapp &&
+      (!prefCol || r[prefCol] !== false)
+    );
+
+    let notifRows = [];
+    if (inAppRecipients.length > 0) {
+      const inserted = await db.query(`
+        INSERT INTO notifications (user_id, type, title, body, link, actor_id)
+        SELECT u.id, $1, $2, $3, $4, $5
+        FROM unnest($6::uuid[]) AS u(id)
+        RETURNING id
+      `, [
+        notification.type,
+        notification.title,
+        notification.body,
+        notification.link || null,
+        notification.actor_id || null,
+        inAppRecipients.map(r => r.user_id),
+      ]).catch(() => ({ rows: [] }));
+      notifRows = inserted.rows;
+    }
+
+    const emailRecipients = recipients.filter(r =>
+      r.user_id !== notification.actor_id &&
+      r.notify_email &&
+      (!prefCol || r[prefCol] !== false)
+    );
 
     if (typeof opts.email === 'function') {
       // Fire-and-forget — an email provider outage must never affect the
       // in-app notification path or the caller's HTTP response.
       Promise.allSettled(
-        recipients
-          .filter(r => r.user_id !== notification.actor_id)
+        emailRecipients
           .map(r => opts.email(r.email, r).catch(() => {}))
       ).catch(() => {});
     }
@@ -91,7 +116,6 @@ async function notifyProjectMembers(projectId, notification, opts = {}) {
     // never delay a plan/apply response or an in-app notification.
     (async () => {
       try {
-        const prefCol = preferenceColumnForType(notification.type);
         const targetIds = recipients
           .filter(r => r.user_id !== notification.actor_id)
           .map(r => r.user_id);

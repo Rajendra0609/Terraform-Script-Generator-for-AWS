@@ -38,10 +38,11 @@ function getTransport() {
     );
   }
 
+  const port = parseInt(SMTP_PORT || '587', 10);
   _transport = nodemailer.createTransport({
     host: SMTP_HOST,
-    port: parseInt(SMTP_PORT || '587', 10),
-    secure: SMTP_SECURE === 'true',   // true → port 465 (SSL), false → STARTTLS
+    port,
+    secure: SMTP_SECURE === 'true' || port === 465, // true for implicit TLS/465
     auth: { user: SMTP_USER, pass: SMTP_PASS },
     connectionTimeout: 8000,
     greetingTimeout: 8000,
