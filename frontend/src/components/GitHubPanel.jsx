@@ -1,10 +1,6 @@
 /* global globalThis */
 
-import React from "react";
-
-// Your existing code...
-
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import { githubAPI } from '../api/client';
 import { useAuth } from '../contexts/AuthContext';
 
@@ -26,7 +22,7 @@ export default function GitHubPanel({ c, projectId, project, hcl, splitFiles, on
   const [result, setResult] = useState(null);
 
   const projectRole = project?._memberRole
-    || (project?.user_id === user?.id ? 'owner' : '')
+    || (project && user && project.user_id === user.id ? 'owner' : '')
     || (user?.role === 'admin' ? 'admin' : '');
   const canWrite = ['owner', 'editor', 'deployer', 'admin'].includes(projectRole);
   const canManageConnection = projectRole === 'owner' || projectRole === 'admin';
@@ -39,7 +35,7 @@ export default function GitHubPanel({ c, projectId, project, hcl, splitFiles, on
     return Array.from(new Uint8Array(digest)).map((byte) => byte.toString(16).padStart(2, '0')).join('');
   };
 
-  const loadConnection = async () => {
+  const loadConnection = useCallback(async () => {
     setLoading(true);
     setError('');
     try {
@@ -56,9 +52,9 @@ export default function GitHubPanel({ c, projectId, project, hcl, splitFiles, on
     } finally {
       setLoading(false);
     }
-  };
+  }, [projectId]);
 
-  useEffect(() => { loadConnection(); }, []);
+  useEffect(() => { loadConnection(); }, [loadConnection]);
 
   const saveConnection = async () => {
     setLoading(true);
