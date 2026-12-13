@@ -1,5 +1,3 @@
-/* global globalThis */
-
 import React, { useCallback, useEffect, useState } from 'react';
 import { githubAPI } from '../api/client';
 import { useAuth } from '../contexts/AuthContext';
@@ -22,7 +20,7 @@ export default function GitHubPanel({ c, projectId, project, hcl, splitFiles, on
   const [result, setResult] = useState(null);
 
   const projectRole = project?._memberRole
-    || (project && user && project.user_id === user.id ? 'owner' : '')
+    || (project?.user_id === user?.id ? 'owner' : '')
     || (user?.role === 'admin' ? 'admin' : '');
   const canWrite = ['owner', 'editor', 'deployer', 'admin'].includes(projectRole);
   const canManageConnection = projectRole === 'owner' || projectRole === 'admin';

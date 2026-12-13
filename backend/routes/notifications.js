@@ -25,15 +25,60 @@ const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 
 // ─── Ensure notifications table ───────────────────────────────────────────────
 async function ensureTables() {
-  const { rows } = await db.query(
-    `SELECT to_regclass('notifications') AS notifications_reg,
-            to_regclass('user_preferences') AS preferences_reg`
-  );
-  if (!rows[0]?.notifications_reg || !rows[0]?.preferences_reg) {
-    throw new Error('Notification schema is missing. Run database migrations.');
-  }
+  await db.query(`
+    CREATE TABLE IF NOT EXISTS notifications (
+      id         UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+      user_id    UUID          NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      type       VARCHAR(100)  NOT NULL,
+      title      VARCHAR(255)  NOT NULL,
+      body       TEXT,
+      link       TEXT,
+      actor_id   UUID          REFERENCES users(id) ON DELETE SET NULL,
+      read_at    TIMESTAMP,
+      created_at TIMESTAMP     NOT NULL DEFAULT NOW()
+    )
+  `);
+  await db.query(`
+    CREATE TABLE IF NOT EXISTS user_preferences (
+      user_id              UUID    PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+      notify_email         BOOLEAN NOT NULL DEFAULT true,
+      notify_inapp         BOOLEAN NOT NULL DEFAULT true,
+      webhook_url          TEXT,
+      webhook_secret       TEXT,
+      notify_plan_done     BOOLEAN NOT NULL DEFAULT true,
+      notify_apply_done    BOOLEAN NOT NULL DEFAULT true,
+      notify_cr_review     BOOLEAN NOT NULL DEFAULT true,
+      notify_policy_fail   BOOLEAN NOT NULL DEFAULT true,
+      oauth_provider       VARCHAR(50),
+      updated_at           TIMESTAMP NOT NULL DEFAULT NOW()
+    )
+  `);
+  await db.query(`
+    ALTER TABLE user_preferences
+      ADD COLUMN IF NOT EXISTS notify_email BOOLEAN NOT NULL DEFAULT true,
+      ADD COLUMN IF NOT EXISTS notify_inapp BOOLEAN NOT NULL DEFAULT true,
+      ADD COLUMN IF NOT EXISTS webhook_url TEXT,
+      ADD COLUMN IF NOT EXISTS webhook_secret TEXT,
+      ADD COLUMN IF NOT EXISTS notify_plan_done BOOLEAN NOT NULL DEFAULT true,
+      ADD COLUMN IF NOT EXISTS notify_apply_done BOOLEAN NOT NULL DEFAULT true,
+      ADD COLUMN IF NOT EXISTS notify_cr_review BOOLEAN NOT NULL DEFAULT true,
+      ADD COLUMN IF NOT EXISTS notify_policy_fail BOOLEAN NOT NULL DEFAULT true,
+      ADD COLUMN IF NOT EXISTS oauth_provider VARCHAR(50),
+      ADD COLUMN IF NOT EXISTS updated_at TIMESTAMP NOT NULL DEFAULT NOW()
+  `).catch(() => {});
+  await db.query(`
+    CREATE INDEX IF NOT EXISTS idx_notifications_user_unread
+      ON notifications(user_id, created_at DESC)
+      WHERE read_at IS NULL
+  `);
+  await db.query(`
+    CREATE INDEX IF NOT EXISTS idx_notifications_user_all
+      ON notifications(user_id, created_at DESC)
+  `);
 }
-ensureTables().catch(() => {});
+ensureTables().catch((e) => {
+  console.warn('[notifications] schema readiness check failed:', e.message);
+});
 
 router.use(authMiddleware);
 
@@ -175,7 +220,7 @@ router.put('/preferences', async (req, res) => {
       ON CONFLICT (user_id) DO UPDATE SET
         notify_email       = COALESCE(EXCLUDED.notify_email,       user_preferences.notify_email),
         notify_inapp       = COALESCE(EXCLUDED.notify_inapp,       user_preferences.notify_inapp),
-        webhook_url        = COALESCE(EXCLUDED.webhook_url,        user_preferences.webhook_url),
+        webhook_url        = EXCLUDED.webhook_url,
         notify_plan_done   = COALESCE(EXCLUDED.notify_plan_done,   user_preferences.notify_plan_done),
         notify_apply_done  = COALESCE(EXCLUDED.notify_apply_done,  user_preferences.notify_apply_done),
         notify_cr_review   = COALESCE(EXCLUDED.notify_cr_review,   user_preferences.notify_cr_review),
@@ -341,6 +386,12 @@ router.post('/webhook-test', webhookTestLimiter, async (req, res) => {
 async function createNotification(userId, opts) {
   if (!userId) return;
   try {
+    const preference = await db.query(
+      'SELECT notify_inapp FROM user_preferences WHERE user_id=$1',
+      [userId]
+    ).catch(() => ({ rows: [] }));
+    if (preference.rows[0]?.notify_inapp === false) return;
+
     await db.query(`
       INSERT INTO notifications (user_id, type, title, body, link, actor_id)
       VALUES ($1,$2,$3,$4,$5,$6)

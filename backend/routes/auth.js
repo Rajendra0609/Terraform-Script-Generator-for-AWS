@@ -23,6 +23,10 @@ const ADVISORY_LOCK_KEY = 911411;
 const PASSWORD_MIN_LENGTH = 8;
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
+function isEmailConfigured() {
+  return !!(process.env.SMTP_HOST && process.env.SMTP_USER && process.env.SMTP_PASS);
+}
+
 let authSchemaPromise = null;
 async function ensureAuthSchema() {
   if (authSchemaPromise) return authSchemaPromise;
@@ -102,12 +106,18 @@ router.post('/register', async (req, res) => {
     });
 
     // Mail delivery is non-blocking: SMTP outages must not leave registration pending.
-    sendVerificationEmail(normalizedEmail, rawVerifyToken).catch((mailErr) => {
-      console.error('[auth] failed to send verification email:', mailErr.message);
-    });
+    const emailDelivery = isEmailConfigured() ? 'queued' : 'not_configured';
+    if (emailDelivery === 'queued') {
+      sendVerificationEmail(normalizedEmail, rawVerifyToken).catch((mailErr) => {
+        console.error('[auth] failed to send verification email:', mailErr.message);
+      });
+    } else {
+      console.warn('[auth] SMTP is not configured — verification email was not sent');
+    }
     res.set('Cache-Control', 'no-store').set('Pragma', 'no-cache');
     res.status(201).json({
       verificationRequired: true,
+      emailDelivery,
       email: normalizedEmail,
       user: safeUser(user),
     });
@@ -178,14 +188,20 @@ router.post('/resend-verification', async (req, res) => {
           'UPDATE users SET email_verify_token=$1, email_verify_token_expires_at=$2 WHERE id=$3',
           [verifyTokenHash, verifyExpires, user.id]
         );
+        if (!isEmailConfigured()) {
+          console.warn('[auth] SMTP is not configured — verification resend was not sent');
+          return res.json({ success: true, delivery: 'requested', emailDelivery: 'not_configured' });
+        }
         try {
           await sendVerificationEmail(user.email, rawVerifyToken);
+          return res.json({ success: true, delivery: 'requested', emailDelivery: 'sent' });
         } catch (mailErr) {
           console.error('[auth] failed to resend verification email:', mailErr.message);
+          return res.json({ success: true, delivery: 'requested', emailDelivery: 'failed' });
         }
       }
     }
-    res.json({ success: true, delivery: 'requested' });
+    res.json({ success: true, delivery: 'requested', emailDelivery: 'not_needed' });
   } catch (e) {
     console.error('[auth] resend-verification error:', e.message);
     res.status(500).json({ error: 'Failed to resend verification email' });
